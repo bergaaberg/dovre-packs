@@ -1,5 +1,10 @@
 # tasks
 
+## 0.5.0 — 2026-12-16
+
+- Exposes `Pack.orient` (`brief`, `next`) and MCP tools (`next` read-only, `claim`, and `handoff` recording structured activity notes and optional PR links, never exposing private tasks).
+- Needs Dovre with pack API 2.11.
+
 ## 0.4.0 — 2026-11-15
 
 - A handover to an email address is that person's alone (pack API 2.7, `PackNeed.person`): it reads "T-4 is yours" and only they are told of it. One given to a name ("kari") isn't a sign-in, so it stays everyone's and says whose it is, as before. Each person gets their five newest handovers.

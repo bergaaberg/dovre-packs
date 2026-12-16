@@ -432,3 +432,33 @@ test("topo: a refused Cloudflare read says which token to edit, what to add, and
   assert.match(down, /Couldn(&#39;|')t read from Cloudflare/);
   assert.doesNotMatch(down, /CF_API_TOKEN/);
 });
+
+test("topo orient and lookups: map, brief, and checks read peak.yaml and rule findings", async () => {
+  const dir = codeDir({ quill: QUILL });
+  try {
+    const pack = createTopoPack();
+    const ctx = testContext({ codeDir: dir });
+    const orient = pack.orient!(ctx);
+    const mapLines = await orient.map!();
+    assert.ok(mapLines.some((l) => l.includes("quill") && l.includes("active") && l.includes("2 components")));
+
+    const brief = await orient.brief!("quill");
+    assert.match(brief ?? "", /\*\*Quill\*\*/);
+    assert.match(brief ?? "", /### Components[\s\S]*\*\*db\*\*.*rules: `\.claude\/rules\/db\.md`/);
+    assert.match(brief ?? "", /### Docs[\s\S]*arch: `ARCHITECTURE\.md`/);
+    assert.match(brief ?? "", /### Checks[\s\S]*rule owner/);
+    assert.equal(await orient.brief!("missing-repo"), undefined);
+
+    const nextChecks = await orient.next!({ repo: "quill" });
+    assert.ok(nextChecks.some((l) => l.includes("rule owner")));
+
+    const lookups = Object.fromEntries(pack.lookups!(ctx).map((l) => [l.kind, l]));
+    assert.match(String(await lookups.map!.run({}, ctx)), /quill/);
+    assert.match(String(await lookups.brief!.run({ repo: "quill" }, ctx)), /\*\*Quill\*\*/);
+    assert.match(String(await lookups.brief!.run({ repo: "nope" }, ctx)), /No peak\.yaml found/);
+    assert.match(String(await lookups.checks!.run({ repo: "quill" }, ctx)), /rule owner/);
+    assert.match(String(await lookups.checks!.run({ repo: "nope" }, ctx)), /No Topo findings/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -16,7 +16,7 @@
  * claim an orphan, take out a missing entry, or start a peak.yaml, each behind a Confirm of kind
  * topo.peak-pr.
  */
-import { type Pack, type PackContext, type Snapshot, strictOrigin } from "dovre/pack.ts";
+import { type LookupKind, type Pack, type PackContext, type PackOrient, type Snapshot, strictOrigin } from "dovre/pack.ts";
 import { TopoCatalog } from "./catalog.ts";
 import { CloudInventory } from "./cloud.ts";
 import { declaresCloudflare, drift } from "./drift.ts";
@@ -24,6 +24,7 @@ import { type FixDone, runFix, WRITE } from "./fix.ts";
 import { ForgeCatalog } from "./forge.ts";
 import { mapStyle } from "./map.ts";
 import { driftNeeds, RING, topoBrief } from "./needs.ts";
+import { topoChecksLines, topoMapLines, topoRepoBrief } from "./orient.ts";
 import { checkRules, rulesOff } from "./rules.ts";
 import { TopoScanner } from "./scan.ts";
 import { CSS } from "./style.ts";
@@ -112,10 +113,21 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
     const after = await Promise.all([f?.can() ? f.load(force || (pushed ? { after: pushed } : false)) : before[0], c.load(force)]);
     if (after.some((r, i) => r !== before[i])) ctx.publish(["topo"]);
   };
+  const briefText = (ctx: PackContext, repo: string): string | undefined => {
+    const t = of(ctx);
+    const entry = t.entry(repo);
+    if (entry) return topoRepoBrief(entry, rulesOf(ctx).findings, driftOf(ctx).drift);
+    const q = repo.trim().toLowerCase();
+    const qs = q.replace(/^.*\//, "");
+    const bad = t.problems().find((p) => p.full?.toLowerCase() === q || p.repo.toLowerCase() === q || (p.full ?? p.repo).replace(/^.*\//, "").toLowerCase() === qs);
+    return bad ? `**${bad.full ?? bad.repo}** has an invalid \`${bad.file}\`: ${bad.problems.join("; ")}` : undefined;
+  };
+  const checksLines = (ctx: PackContext, repo?: string) =>
+    topoChecksLines({ findings: rulesOf(ctx).findings, problems: of(ctx).problems(), drift: driftOf(ctx).drift, ...(repo ? { repo } : {}) });
   return {
     manifest: {
-      api: "2.0",
-      version: "1.1.6",
+      api: "2.11",
+      version: "1.2.0",
       id: "topo",
       name: "Topo",
       description: "What each repo is, from its peak.yaml: tier, components, rules and docs, and which repos have none",
@@ -155,6 +167,37 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
       const r = ruleLines(rulesOf(ctx).findings, 300);
       return [d, r, binoLines(of(ctx).list(), 1400 - d.length - r.length)].filter(Boolean).join("\n");
     },
+    orient: (ctx): PackOrient => ({
+      map: () => topoMapLines(of(ctx).list(), of(ctx).coverage()),
+      brief: (repo) => briefText(ctx, repo),
+      next: ({ repo }) => checksLines(ctx, repo),
+    }),
+    lookups: (ctx): LookupKind[] => [
+      {
+        kind: "map",
+        when: "Catalog of repos with peak.yaml (tier, components, runs) and coverage counts.",
+        fields: [],
+        run: () => {
+          const lines = topoMapLines(of(ctx).list(), of(ctx).coverage());
+          return lines.length ? lines.join("\n") : "No cataloged repos found.";
+        },
+      },
+      {
+        kind: "brief",
+        when: "A single repo's peak.yaml summary: tier, owner, components, docs, runs, dependencies, and any findings or drift.",
+        fields: [{ name: "repo", about: "repo name or owner/name", required: true, max: 120 }],
+        run: (a) => briefText(ctx, a.repo ?? "") ?? `No peak.yaml found for ${a.repo ?? "?"}.`,
+      },
+      {
+        kind: "checks",
+        when: "Architecture/policy rule findings, invalid peak.yaml files, and Cloudflare drift across repos (or for one repo).",
+        fields: [{ name: "repo", about: "optional repo name or owner/name", max: 120 }],
+        run: (a) => {
+          const lines = checksLines(ctx, a.repo || undefined);
+          return lines.length ? lines.join("\n") : a.repo ? `No Topo findings or drift for ${a.repo}.` : "No Topo findings or drift.";
+        },
+      },
+    ],
     settings: (ctx) => {
       const { off, unknown } = rulesOff(ctx.env.TOPO_RULES_OFF);
       return rulesSettings(off, unknown, mapStyle(ctx.env.TOPO_MAP));
