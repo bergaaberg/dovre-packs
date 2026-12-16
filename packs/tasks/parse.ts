@@ -18,20 +18,31 @@ export const STATUSES = ["inbox", "next", "doing", "waiting", "done", "dropped"]
 export type Status = (typeof STATUSES)[number];
 export const PRIORITIES = ["high", "normal", "low"] as const;
 export type Priority = (typeof PRIORITIES)[number];
+export const KINDS = ["task", "bug", "pm", "adr", "decision", "audit"] as const;
+export type RecordKind = (typeof KINDS)[number];
+export const KIND_PREFIX: Record<RecordKind, string> = { task: "T", bug: "BUG", pm: "PM", adr: "ADR", decision: "DEC", audit: "AUD" };
+export const KIND_LABEL: Record<RecordKind, string> = { task: "Task", bug: "Bug", pm: "Initiative", adr: "ADR", decision: "Decision", audit: "Audit" };
+export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
+export type Severity = (typeof SEVERITIES)[number];
 
 export const isStatus = (s: unknown): s is Status => typeof s === "string" && (STATUSES as readonly string[]).includes(s);
 export const isPriority = (s: unknown): s is Priority => typeof s === "string" && (PRIORITIES as readonly string[]).includes(s);
+export const isKind = (s: unknown): s is RecordKind => typeof s === "string" && (KINDS as readonly string[]).includes(s);
+export const isSeverity = (s: unknown): s is Severity => typeof s === "string" && (SEVERITIES as readonly string[]).includes(s);
 
 /** What a quick-add line said. `title` is what's left once the rest is read. */
 export type Parsed = {
   title: string;
   status: Status;
   priority: Priority;
+  kind?: RecordKind;
   area?: string;
+  repo?: string;
   /** "me", a name or an email. */
   assignee?: string;
   due?: string;
   scheduled?: string;
+  reviewOn?: string;
   waitingOn?: string;
 };
 
@@ -151,6 +162,18 @@ const AREA = /^#([\p{L}\p{N}][\p{L}\p{N}_-]{0,39})$/u;
 const PERSON = /^@([\p{L}\p{N}][\p{L}\p{N}._+-]{0,63}(?:@[\p{L}\p{N}][\p{L}\p{N}.-]{0,99})?)$/u;
 const PRIO: Record<string, Priority> = { "!high": "high", "!h": "high", "!1": "high", "!!": "high", "!normal": "normal", "!n": "normal", "!2": "normal", "!low": "low", "!l": "low", "!3": "low" };
 const WAITING = /^(?:waiting|wait|w):(\S*)$/i;
+const KIND_PREFIX_WORDS: Record<string, RecordKind> = {
+  "task:": "task",
+  "bug:": "bug",
+  "pm:": "pm",
+  "init:": "pm",
+  "initiative:": "pm",
+  "adr:": "adr",
+  "dec:": "decision",
+  "decision:": "decision",
+  "audit:": "audit",
+};
+const kindOfWord = (w: string) => (Object.hasOwn(KIND_PREFIX_WORDS, w) ? KIND_PREFIX_WORDS[w] : undefined);
 const prioOf = (w: string) => (Object.hasOwn(PRIO, w) ? PRIO[w] : undefined);
 
 /** Whether only #areas, !priorities, @people and dates are left from `j` on: a date alone counts only there. */
@@ -161,9 +184,10 @@ function tailOnly(words: string[], j: number, today: string): boolean {
       j++;
       continue;
     }
-    const due = w.toLowerCase() === "due" ? readDate(words.slice(j + 1), today) : undefined;
-    if (due) {
-      j += 1 + due.take;
+    const wl = w.toLowerCase();
+    const dated = wl === "due" || wl === "review" ? readDate(words.slice(j + 1), today) : undefined;
+    if (dated) {
+      j += 1 + dated.take;
       continue;
     }
     const d = readDate(words.slice(j), today);
@@ -175,7 +199,7 @@ function tailOnly(words: string[], j: number, today: string): boolean {
 
 /**
  * Reads a quick-add line. The first of each kind counts; a second stays in the title. A line with
- * nothing but a title goes to the inbox; one that says more (an area, a date, a priority, a person)
+ * nothing but a title goes to the inbox; one that says more (a kind, an area, a date, a priority, a person)
  * has been thought about, and goes to next.
  */
 export function parseQuick(line: unknown, today: string): Parsed {
@@ -193,6 +217,13 @@ export function parseQuick(line: unknown, today: string): Parsed {
         waiting = true;
         const who = wm[1]!.replace(/^@/, "").slice(0, 80);
         if (who) out.waitingOn = who;
+        continue;
+      }
+    }
+    if ((i === 0 || (i === 1 && waiting)) && out.kind === undefined) {
+      const kw = kindOfWord(lower);
+      if (kw) {
+        if (kw !== "task") out.kind = kw;
         continue;
       }
     }
@@ -220,6 +251,14 @@ export function parseQuick(line: unknown, today: string): Parsed {
         continue;
       }
     }
+    if (lower === "review" && out.reviewOn === undefined) {
+      const d = readDate(words.slice(i + 1), today);
+      if (d) {
+        out.reviewOn = d.day;
+        i += d.take;
+        continue;
+      }
+    }
     if (out.scheduled === undefined) {
       const d = readDate(words.slice(i), today);
       if (d && tailOnly(words, i + d.take, today)) {
@@ -232,6 +271,6 @@ export function parseQuick(line: unknown, today: string): Parsed {
   }
   out.title = kept.join(" ").slice(0, MAX_TITLE).trim();
   if (waiting) out.status = "waiting";
-  else if (out.area !== undefined || out.assignee !== undefined || out.due || out.scheduled || saidPriority) out.status = "next";
+  else if (out.kind || out.area !== undefined || out.assignee !== undefined || out.due || out.scheduled || out.reviewOn || saidPriority) out.status = "next";
   return out;
 }

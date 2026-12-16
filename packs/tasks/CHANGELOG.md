@@ -1,5 +1,11 @@
 # tasks
 
+## 0.6.0 — 2026-12-16
+
+- Bespoke Work & Decision tracker (`task` `T-`, `bug` `BUG-`, `pm` `PM-`, `adr` `ADR-`, `decision` `DEC-`, `audit` `AUD-`) with quick-add prefixes (`bug:`, `pm:`, `init:`, `adr:`, `dec:`, `audit:`) and `review <date>`
+- Added typed relations (`blocks`, `governs`, `remediates`, `supersedes`), review-due tracking, blocked indicators, `/tasks/initiatives`, `/tasks/decisions`, `/tasks/audit`, `/tasks/export` (Markdown/JSON), and `detail-actions` host slot
+- Added vertical agent context builder (`tasks_context`), `tasks_create`, execution run state (`tasks_runs`) in `tasks_claim`/`tasks_handoff`, structured `orient.brief`, idempotent `hurven_tasks` migration (`/tasks/import-hurven`), and Rex resume bridge (`/tasks/:id/rex/resume`)
+
 ## 0.5.0 — 2026-12-16
 
 - Exposes `Pack.orient` (`brief`, `next`) and MCP tools (`next` read-only, `claim`, and `handoff` recording structured activity notes and optional PR links, never exposing private tasks).

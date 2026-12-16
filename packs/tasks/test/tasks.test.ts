@@ -1,12 +1,13 @@
 /** Tasks (`tasks`): the quick-add parser, the store on a real SQLite, the lists, escaping, privacy, the acts' re-checks and My list's place. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type D1, html, type ListItem, type ListShare, type Pack, type PackContext } from "dovre/pack.ts";
+import { Hono } from "hono";
+import { type AppEnv, type D1, html, type ListItem, type ListShare, type Pack, type PackContext } from "dovre/pack.ts";
 import { assertFragment, assertInert, HOSTILE, openDb, packApp, testContext, testList } from "dovre/pack-testing.ts";
 import { createTasksPack, newTaskOf, opPatch, previewOf } from "../index.ts";
-import { bucketOf, filtered, listsOf, peopleOf, reviewOf } from "../lists.ts";
+import { blockedIds, bucketOf, filtered, listsOf, peopleOf, reviewDue, reviewOf } from "../lists.ts";
 import { addDays, dateFrom, dayOf, isoDate, parseQuick, readDate } from "../parse.ts";
-import { activityOf, addComment, createTask, getTask, idOf, importTodos, linkOf, loadKept, MIGRATIONS, notImported, searchTasks, type Task, updateTask } from "../store.ts";
+import { activityOf, addComment, addRelation, allRelations, createTask, getTask, hurvenPendingCount, idOf, importHurven, importTodos, label, linkOf, loadKept, MIGRATIONS, notImported, relationsFor, runOf, searchTasks, type Task, updateTask, upsertRun } from "../store.ts";
 import { SCRIPT } from "../script.ts";
 import { detailPage, dockView, listsPage, reviewPage, todayCard } from "../view.ts";
 
@@ -217,7 +218,7 @@ test("store: a step's step goes under its initiative (one level)", async () => {
 // ── The lists ──
 
 const T = (o: Partial<Task>): Task => ({
-  id: 1, title: "t", notes: "", status: "next", priority: "normal", area: "", due: null, scheduled: null, waitingOn: "", createdBy: "", assignee: "", assignedAt: null, assignedBy: "",
+  id: 1, kind: "task", title: "t", notes: "", status: "next", priority: "normal", area: "", repo: "", due: null, scheduled: null, reviewOn: null, waitingOn: "", meta: {}, createdBy: "", assignee: "", assignedAt: null, assignedBy: "",
   private: false, links: [], parent: null, position: 0, createdAt: NOW, updatedAt: NOW, statusAt: NOW, doneAt: null, ...o,
 });
 
@@ -325,7 +326,7 @@ test("pack: bino, needs, pulse, finds and lookups never show a private task", as
     const out = await look[kind]!.run({ ...args }, ctx);
     assert.ok(!out.includes("SECRET"), `${kind} ${JSON.stringify(args)}: ${out}`);
   }
-  assert.match(await look.task!.run({ id: "T-1" }, ctx), /Notes:\nshared notes/);
+  assert.match(await look.task!.run({ id: "T-1" }, ctx), /## Notes\nshared notes/);
   assert.match(await look.list!.run({ area: "skribb" }, ctx), /T-3/);
   assert.match(await look.list!.run({ status: "bogus" }, ctx), /no status/);
   assert.match(await look.list!.run({ due: "<script>" }, ctx), /isn't a due window/);
@@ -593,8 +594,8 @@ test("orient and MCP tools: next, claim, and handoff respect privacy, status tra
 
   const claimed = await tools.claim!.run({ id: "T-1", agent: "claude", note: "working in wt-1" }, ctx, call);
   assert.ok(!claimed.error);
-  assert.match(claimed.text, /T-1 \[doing/);
-  assert.match(claimed.text, /claimed.*working in wt-1/);
+  assert.match(claimed.text, /# T-1 \(Task\): shared overdue\nStatus: doing/);
+  assert.match(claimed.text, /claimed[\s\S]*working in wt-1/);
   assert.equal((await getTask(d, 1))?.status, "doing");
 
   const badPr = await tools.handoff!.run({ id: "T-1", summary: "done", pr: "javascript:alert(1)" }, ctx, call);
@@ -624,4 +625,336 @@ test("orient and MCP tools: next, claim, and handoff respect privacy, status tra
   await tools.handoff!.run({ id: "T-1", summary: "shipped", status: "done" }, ctx, call);
   const doneClaim = await tools.claim!.run({ id: "T-1", agent: "codex" }, ctx, call);
   assert.equal(doneClaim.error, true, "done task cannot be claimed");
+});
+
+// ── Bespoke Work & Decision tracker (#188) ──
+
+async function seedRecords(d: D1) {
+  const pm = await createTask(d, { kind: "pm", title: "Ship v2 billing", repo: "acme/web", area: "billing", status: "doing", notes: "Umbrella initiative" }, "owner", NOW);
+  const adr = await createTask(d, {
+    kind: "adr",
+    title: "Use SQLite WAL",
+    repo: "acme/web",
+    area: "billing",
+    status: "done",
+    reviewOn: TODAY,
+    meta: { context: "Need single-node writes", decision: "Enable WAL", consequences: "Single writer" },
+  }, "owner", NOW);
+  const dec = await createTask(d, { kind: "decision", title: "Charge yearly upfront", area: "billing", status: "waiting", reviewOn: TODAY, meta: { options: "Monthly vs Annual", decider: "andreas", rationale: "Predictable ARR" } }, "owner", NOW);
+  const aud = await createTask(d, { kind: "audit", title: "Audit webhook auth", repo: "acme/web", status: "next", reviewOn: "2026-11-01", meta: { scope: "POST /hooks", evidence: "Missing replay guard" } }, "owner", NOW);
+  const bug = await createTask(d, { kind: "bug", title: "Retry storms on 502", repo: "acme/web", area: "billing", status: "next", priority: "high", parent: pm.id, meta: { severity: "sev1", repro: "Trigger 502", component: "retry" } }, "owner", NOW);
+  const task = await createTask(d, { kind: "task", title: "Add exponential jitter", repo: "acme/web", area: "billing", status: "next", scheduled: TODAY, parent: pm.id }, "owner", NOW);
+  const priv = await createTask(d, { kind: "decision", title: "SECRET salary memo", repo: "acme/web", status: "next", reviewOn: TODAY, private: true }, "ann@acme.no", NOW);
+  return { pm, adr, dec, aud, bug, task, priv };
+}
+
+test("parse: typed record prefixes and review date preserve plain-task defaults", () => {
+  const plain = parseQuick("buy milk", TODAY);
+  assert.equal(plain.kind, undefined);
+  assert.equal(newTaskOf(plain, "").kind, undefined);
+
+  for (const [input, expectedKind, expectedTitle] of [
+    ["bug: login crashes on safari #web", "bug", "login crashes on safari"],
+    ["pm: Q1 onboarding overhaul review 2026-12-01", "pm", "Q1 onboarding overhaul"],
+    ["init: unify auth flows", "pm", "unify auth flows"],
+    ["initiative: unify auth flows", "pm", "unify auth flows"],
+    ["adr: move queues to D1 review 2026-11-13", "adr", "move queues to D1"],
+    ["dec: raise pro tier pricing", "decision", "raise pro tier pricing"],
+    ["decision: raise pro tier pricing", "decision", "raise pro tier pricing"],
+    ["audit: verify CSRF headers", "audit", "verify CSRF headers"],
+  ] as const) {
+    const p = parseQuick(input, TODAY);
+    assert.equal(p.kind, expectedKind, input);
+    assert.equal(p.title, expectedTitle, input);
+  }
+  const rev = parseQuick("adr: pick runtime review tomorrow", TODAY);
+  assert.equal(rev.reviewOn, "2026-11-07");
+  assert.ok(previewOf(rev, TODAY).bits.includes("ADR"));
+  assert.ok(previewOf(rev, TODAY).bits.some((b) => b.startsWith("review ")));
+});
+
+test("routes: typed prefixes, 301 canonical redirects, edit metadata, relations, and privacy", async () => {
+  const pack = createTasksPack({ now: () => NOW });
+  const app = packApp([pack], { hosted: true });
+  await app.ready;
+  const d = app.db.DB;
+  const { pm, adr, bug, task, priv } = await seedRecords(d);
+  const ctx = testContext({ db: d, viewer: () => "bob@acme.no", hosted: true, env: { TZ_NAME: "UTC" } });
+  await pack.init!(ctx);
+
+  // Refs across all 6 prefixes.
+  const refs = pack.refs!(ctx);
+  assert.equal(refs[0]!.href("BUG-5"), "/tasks/BUG-5");
+  assert.equal("see T-1 BUG-2 PM-3 ADR-4 DEC-5 AUD-6".match(refs[0]!.pattern)?.length, 6);
+
+  // Canonical 301 redirect: /tasks/T-<bug.id> -> /tasks/BUG-<bug.id>.
+  const redir = await app.get(`/tasks/T-${bug.id}`);
+  assert.equal(redir.status, 301);
+  assert.equal(redir.headers.get("location"), `/tasks/BUG-${bug.id}`);
+
+  // Edit metadata, repo, parent, kind, review_on.
+  const postEdit = await app.post(`/tasks/BUG-${bug.id}/edit`, {
+    edit: "1",
+    title: "Retry storms on 502/503",
+    kind: "bug",
+    status: "doing",
+    priority: "high",
+    repo: "acme/core",
+    parent: label(pm.id, pm.kind),
+    review_on: "2026-11-20",
+    meta_severity: "sev0",
+  });
+  assert.equal(postEdit.status, 303);
+  const updatedBug = await getTask(d, bug.id);
+  assert.equal(updatedBug?.repo, "acme/core");
+  assert.equal(updatedBug?.reviewOn, "2026-11-20");
+  assert.equal(updatedBug?.meta.severity, "sev0");
+
+  // Add relation: bug blocks task.
+  const addRel = await app.post(`/tasks/BUG-${bug.id}/relations`, { rel: "blocks", target: label(task.id, task.kind) });
+  assert.equal(addRel.status, 303);
+
+  // Refusing relation to another user's private record.
+  const privRel = await app.post(`/tasks/BUG-${bug.id}/relations`, { rel: "governs", target: label(priv.id, priv.kind) });
+  assert.equal(privRel.status, 303);
+  assert.match(privRel.headers.get("location") ?? "", /\?e=relation/);
+
+  const all = await loadKept(d, NOW);
+  const relList = await allRelations(d);
+  assert.ok(blockedIds(all, relList).has(task.id), "open blocker marks target task blocked");
+
+  // Today card surfaces blocked & review due counts, excluding other user's private decision.
+  const cards = await pack.today!(ctx);
+  assert.match(String(cards[0]!.render), /1 blocked/);
+  assert.match(String(cards[0]!.render), /3 review due/, "ADR + DEC + AUD are reviewDue for bob; private DEC stays hidden");
+
+  // Remove relation.
+  const rmRel = await app.post(`/tasks/BUG-${bug.id}/relations`, { op: "remove", src: String(bug.id), dst: String(task.id), rel: "blocks" });
+  assert.equal(rmRel.status, 303);
+  const afterRm = await relationsFor(d, task.id);
+  assert.equal(afterRm.incoming.length, 0);
+  void adr;
+});
+
+test("MCP tools & orient: tasks_create, tasks_context, tasks_claim (with tasks_runs), tasks_handoff, and brief", async () => {
+  const d = await db();
+  const { pm, adr, bug, task, priv } = await seedRecords(d);
+  await addRelation(d, bug.id, task.id, "blocks", "owner", NOW);
+  await addRelation(d, priv.id, task.id, "governs", "ann@acme.no", NOW);
+
+  const pack = createTasksPack({ now: () => NOW });
+  const ctx = testContext({ db: d, hosted: true, env: { TZ_NAME: "UTC" } });
+  await pack.init!(ctx);
+  const tools = Object.fromEntries(pack.tools!(ctx).map((t) => [t.name, t]));
+  const call = { run: "r2", repo: "acme/web", cwd: "/code/web" };
+
+  // orient.brief includes sections & never leaks private items.
+  const brief = await pack.orient!(ctx).brief!("acme/web");
+  assert.ok(brief);
+  assert.match(brief, /Active initiatives:/);
+  assert.match(brief, /PM-1/);
+  assert.match(brief, /Governing ADRs & decisions:/);
+  assert.match(brief, /ADR-2/);
+  assert.match(brief, /Open audits:/);
+  assert.match(brief, /AUD-4/);
+  assert.match(brief, /Open bugs:/);
+  assert.match(brief, /BUG-5/);
+  assert.match(brief, /Blocked:/);
+  assert.ok(!brief.includes("SECRET"));
+
+  // tasks_create creates typed item with parent, repo, and meta; refuses private parent.
+  const badCreate = await tools.create!.run({ title: "leak", parent: label(priv.id, priv.kind) }, ctx, call);
+  assert.equal(badCreate.error, true);
+
+  const created = await tools.create!.run({
+    title: "Capture flaky backoff metric",
+    kind: "task",
+    area: "billing",
+    repo: "acme/web",
+    parent: label(pm.id, pm.kind),
+    priority: "high",
+    meta: { acceptance: "Metric increments on retry" },
+    agent: "claude",
+  }, ctx, call);
+  assert.ok(!created.error);
+  assert.match(created.text, /^Created T-\d+/);
+
+  // tasks_context returns full vertical slice without leaking private sibling/relation.
+  const ctxRes = await tools.context!.run({ id: label(task.id, task.kind) }, ctx, call);
+  assert.ok(!ctxRes.error);
+  assert.match(ctxRes.text, /## Bigger picture \(Initiative\)/);
+  assert.match(ctxRes.text, /Parent: \*\*PM-1\*\* \(doing\) — Ship v2 billing/);
+  assert.match(ctxRes.text, /## Relations & blockers/);
+  assert.match(ctxRes.text, /Blocked by:\*\* BUG-5/);
+  assert.match(ctxRes.text, /## Governing decisions & active audits/);
+  assert.match(ctxRes.text, /ADR-2/);
+  assert.ok(!ctxRes.text.includes("SECRET"));
+
+  const privCtx = await tools.context!.run({ id: label(priv.id, priv.kind) }, ctx, call);
+  assert.equal(privCtx.error, true);
+
+  // tasks_claim writes tasks_runs, tasks_handoff clears claimedBy when leaving doing.
+  const claimed = await tools.claim!.run({
+    id: label(bug.id, bug.kind),
+    agent: "codex",
+    machine: "mbp",
+    repo: "acme/web",
+    pane: "%42",
+    note: "reproducing 502",
+  }, ctx, call);
+  assert.ok(!claimed.error);
+  assert.match(claimed.text, /## Execution state/);
+  assert.match(claimed.text, /rex pane: %42/);
+  const runBefore = await runOf(d, bug.id);
+  assert.equal(runBefore?.machine, "mbp");
+  assert.equal(runBefore?.claimedBy, "codex");
+  assert.equal(runBefore?.pane, "%42");
+
+  const handed = await tools.handoff!.run({
+    id: label(bug.id, bug.kind),
+    summary: "Waiting on upstream sandbox fix",
+    status: "waiting",
+    waiting_on: "upstream",
+    agent: "codex",
+  }, ctx, call);
+  assert.ok(!handed.error);
+  const runAfter = await runOf(d, bug.id);
+  assert.equal(runAfter?.claimedBy, "");
+  void adr;
+});
+
+test("hurven import is idempotent and rex resume triggers ctx.rex", async () => {
+  const d = await db();
+  await d.prepare(`CREATE TABLE IF NOT EXISTS hurven_tasks (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, notes TEXT DEFAULT '', status TEXT NOT NULL, priority TEXT NOT NULL,
+    repo TEXT, number INTEGER, checkout TEXT, worktree TEXT, branch TEXT, machine TEXT, agent TEXT, session TEXT, pane TEXT, updated_at INTEGER NOT NULL
+  )`).run();
+  await d.prepare(
+    "INSERT INTO hurven_tasks (id, title, notes, status, priority, repo, number, checkout, worktree, branch, machine, agent, session, pane, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(7, "Fix OAuth callback", "Check state nonce", "working", "high", "bergaaberg/dovre", 123, "/code/dovre", "/code/dovre-wt", "fix/oauth", "studio", "claude", "s1", "%9", NOW).run();
+
+  assert.equal(await hurvenPendingCount(d), 1);
+
+  const rexCalls: { machine?: string; call: unknown }[] = [];
+  const pack = createTasksPack({ now: () => NOW });
+  const ctx = testContext({
+    db: d,
+    rex: async (machine, call) => {
+      rexCalls.push({ machine, call });
+      return { machine: machine ?? "studio", reply: null };
+    },
+  });
+  await pack.init!(ctx);
+  const app = new Hono<AppEnv>();
+  pack.routes!(app, ctx);
+
+  // Import via HTTP route.
+  const impRes = await app.request("http://localhost/tasks/import-hurven", {
+    method: "POST",
+    headers: { origin: "http://localhost", host: "localhost" },
+  });
+  assert.equal(impRes.status, 303);
+  assert.equal(await hurvenPendingCount(d), 0);
+
+  // Idempotent second run produces zero duplicates.
+  assert.equal((await importHurven(d, "", NOW)).length, 0);
+
+  const all = await loadKept(d, NOW);
+  assert.equal(all.length, 1);
+  const imported = all[0]!;
+  assert.equal(imported.title, "Fix OAuth callback");
+  assert.equal(imported.status, "doing");
+  assert.equal(imported.repo, "bergaaberg/dovre");
+  assert.ok(imported.links.some((l) => l.kind === "issue" && l.ref === "bergaaberg/dovre#123"));
+  const run = await runOf(d, imported.id);
+  assert.equal(run?.machine, "studio");
+  assert.equal(run?.pane, "%9");
+
+  // Resume Rex session from detail route.
+  const rexRes = await app.request(`http://localhost/tasks/T-${imported.id}/rex/resume`, {
+    method: "POST",
+    headers: { origin: "http://localhost", host: "localhost" },
+  });
+  assert.equal(rexRes.status, 303);
+  assert.equal(rexCalls.length, 1);
+  assert.deepEqual(rexCalls[0], { machine: "studio", call: { op: "rex.resume", repo: "bergaaberg/dovre", pane: "%9" } });
+
+  // Without ctx.rex, resumes redirect cleanly with error.
+  const noRexPack = createTasksPack({ now: () => NOW });
+  const noRexCtx = testContext({ db: d });
+  await noRexPack.init!(noRexCtx);
+  const noRexApp = new Hono<AppEnv>();
+  noRexPack.routes!(noRexApp, noRexCtx);
+  const errRes = await noRexApp.request(`http://localhost/tasks/T-${imported.id}/rex/resume`, {
+    method: "POST",
+    headers: { origin: "http://localhost", host: "localhost" },
+  });
+  assert.equal(errRes.status, 303);
+  assert.match(errRes.headers.get("location") ?? "", /\?e=rex/);
+});
+
+test("export & hostile inputs stay inert across new Work & Decision views", async () => {
+  const pack = createTasksPack({ now: () => NOW });
+  const app = packApp([pack], { hosted: true });
+  await app.ready;
+  const d = app.db.DB;
+
+  const init = await createTask(d, {
+    kind: "pm",
+    title: `PM ${HOSTILE}`,
+    notes: `notes ${HOSTILE}`,
+    repo: `org/${HOSTILE}`,
+    area: "sec",
+    status: "doing",
+  }, "owner", NOW);
+  const dec = await createTask(d, {
+    kind: "adr",
+    title: `ADR ${HOSTILE}`,
+    repo: `org/${HOSTILE}`,
+    status: "done",
+    reviewOn: TODAY,
+    meta: { context: HOSTILE, decision: HOSTILE, consequences: HOSTILE },
+  }, "owner", NOW);
+  const aud = await createTask(d, {
+    kind: "audit",
+    title: `AUD ${HOSTILE}`,
+    status: "next",
+    reviewOn: TODAY,
+    meta: { scope: HOSTILE, evidence: HOSTILE },
+  }, "owner", NOW);
+  const bug = await createTask(d, {
+    kind: "bug",
+    title: `BUG ${HOSTILE}`,
+    parent: init.id,
+    status: "next",
+    meta: { severity: "sev1", repro: HOSTILE },
+  }, "owner", NOW);
+  await createTask(d, { kind: "decision", title: "SECRET private export test", status: "next", private: true }, "ann@acme.no", NOW);
+  await addRelation(d, bug.id, init.id, "blocks", "owner", NOW);
+  await addComment(d, bug, "owner", `comment ${HOSTILE}`, NOW);
+  await upsertRun(d, bug.id, { machine: HOSTILE, repo: HOSTILE, branch: HOSTILE, pane: HOSTILE, claimedBy: HOSTILE }, NOW);
+
+  for (const path of ["/tasks", "/tasks/initiatives", "/tasks/decisions", "/tasks/audit", "/tasks/review", `/tasks/BUG-${bug.id}`, `/tasks/ADR-${dec.id}`, `/tasks/AUD-${aud.id}`]) {
+    const res = await app.get(path);
+    assert.equal(res.status, 200, path);
+    const body = await res.text();
+    assertInert(path, body);
+    assertFragment(path, body);
+    assert.ok(!body.includes("SECRET"), `${path} must never include ann's private record`);
+  }
+
+  // Export Markdown & JSON.
+  const mdRes = await app.get("/tasks/export?format=md");
+  assert.equal(mdRes.status, 200);
+  assert.equal(mdRes.headers.get("cache-control"), "no-store");
+  const mdText = await mdRes.text();
+  assert.ok(mdText.includes(`BUG-${bug.id}`));
+  assert.ok(!mdText.includes("SECRET"));
+
+  const jsonRes = await app.get("/tasks/export?format=json&kind=adr");
+  assert.equal(jsonRes.status, 200);
+  assert.equal(jsonRes.headers.get("cache-control"), "no-store");
+  const jsonRows = JSON.parse(await jsonRes.text()) as { id: string; kind: string }[];
+  assert.equal(jsonRows.length, 1);
+  assert.equal(jsonRows[0]!.id, `ADR-${dec.id}`);
 });
