@@ -1,5 +1,10 @@
 # topo
 
+## 1.2.0 — 2026-12-16
+
+- Exposes `Pack.orient` (`map`, `brief`, `next`) and read-only lookups (`map`, `brief`, `checks`) so Bino and MCP agents can query `peak.yaml` architecture, components, docs, and drift checks.
+- Needs Dovre with pack API 2.11.
+
 ## 1.1.6 — 2026-11-14
 
 - First run suggests it where a checkout has a peak.yaml. Nothing changes in what it does.

@@ -566,3 +566,62 @@ test("My list's place: the list share reads and adds tasks, for whoever's asking
   const inbox = await createTask(d, { title: "inbox thing" }, "", NOW);
   assert.equal((await share().get(inbox.id))?.state, "next", "the inbox reads as next");
 });
+
+test("orient and MCP tools: next, claim, and handoff respect privacy, status transitions, and PR links", async () => {
+  const { d, pack, ctx } = await seeded();
+  const orient = pack.orient!(ctx);
+  const briefSkribb = await orient.brief!("owner/skribb");
+  assert.match(briefSkribb ?? "", /T-3.*doing now/);
+  assert.ok(!briefSkribb?.includes("SECRET"));
+  assert.equal(await orient.brief!("unknown-repo"), undefined);
+  const orientNext = await orient.next!({ area: "skribb" });
+  assert.equal(orientNext.length, 1);
+  assert.match(orientNext[0]!, /T-3/);
+
+  const tools = Object.fromEntries(pack.tools!(ctx).map((t) => [t.name, t]));
+  assert.equal(tools.next!.readOnly, true);
+  assert.notEqual(tools.claim!.readOnly, true);
+  assert.notEqual(tools.handoff!.readOnly, true);
+
+  const call = { run: "r1", repo: "skribb", cwd: "/code/skribb" };
+  const nextRes = await tools.next!.run({ area: "skribb" }, ctx, call);
+  assert.match(nextRes.text, /T-3.*doing now/);
+  assert.ok(!nextRes.text.includes("SECRET"));
+
+  const privClaim = await tools.claim!.run({ id: "T-2", agent: "claude" }, ctx, call);
+  assert.equal(privClaim.error, true);
+
+  const claimed = await tools.claim!.run({ id: "T-1", agent: "claude", note: "working in wt-1" }, ctx, call);
+  assert.ok(!claimed.error);
+  assert.match(claimed.text, /T-1 \[doing/);
+  assert.match(claimed.text, /claimed.*working in wt-1/);
+  assert.equal((await getTask(d, 1))?.status, "doing");
+
+  const badPr = await tools.handoff!.run({ id: "T-1", summary: "done", pr: "javascript:alert(1)" }, ctx, call);
+  assert.equal(badPr.error, true);
+  const privHandoff = await tools.handoff!.run({ id: "T-2", summary: "nope" }, ctx, call);
+  assert.equal(privHandoff.error, true);
+
+  const handed = await tools.handoff!.run({
+    id: "T-1",
+    summary: "Fixed retry loop; needs review.",
+    status: "waiting",
+    waiting_on: "review",
+    pr: "https://github.com/acme/skribb/pull/42",
+    agent: "claude",
+  }, ctx, call);
+  assert.ok(!handed.error);
+  assert.match(handed.text, /T-1 \(waiting\)/);
+  const after = await getTask(d, 1);
+  assert.equal(after?.status, "waiting");
+  assert.equal(after?.waitingOn, "review");
+  assert.ok(after?.links.some((l) => l.kind === "url" && l.ref === "https://github.com/acme/skribb/pull/42" && l.label === "PR"));
+  const acts = await activityOf(d, 1, 10);
+  assert.ok(acts.some((a) => a.what === "handoff" && a.text === "Fixed retry loop; needs review."));
+
+  const closedClaim = await tools.claim!.run({ id: "T-1", agent: "codex" }, ctx, call);
+  assert.ok(!closedClaim.error, "waiting task is still open and claimable");
+  await tools.handoff!.run({ id: "T-1", summary: "shipped", status: "done" }, ctx, call);
+  const doneClaim = await tools.claim!.run({ id: "T-1", agent: "codex" }, ctx, call);
+  assert.equal(doneClaim.error, true, "done task cannot be claimed");
+});

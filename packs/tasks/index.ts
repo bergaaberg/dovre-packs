@@ -19,12 +19,12 @@
  * come from Bino's Durable Object), so they never show a private task.
  */
 import type { Context } from "hono";
-import { type ActKind, type AppEnv, commentAct, Empty, type ListShare, type LookupKind, type Pack, type PackContext, type PackNeed, type RefRule, statusAct, strictOrigin, within, writeAct } from "dovre/pack.ts";
+import { type ActKind, type AppEnv, commentAct, Empty, type ListShare, type LookupKind, type Pack, type PackContext, type PackNeed, type PackOrient, type PackTool, type RefRule, safeUrl, statusAct, strictOrigin, within, writeAct } from "dovre/pack.ts";
 import { areasOf, bucketOf, filtered, isOpen, late, lineOf, listsOf, nextWeek, peopleOf, reviewOf, whenOf, type Filter } from "./lists.ts";
 import { addDays, clean, dateFrom, dayOf, isoDate, isPriority, isStatus, parseQuick, STATUSES, type Parsed, type Status } from "./parse.ts";
 import { SCRIPT } from "./script.ts";
 import {
-  activityOf, addComment, createTask, getTask, givenBy, idOf, label, linkOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, type NewTask, type Patch,
+  activityOf, addActivity, addComment, createTask, getTask, givenBy, idOf, label, linkOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, type NewTask, type Patch,
   importTodos, listItemOf, MIGRATIONS, notImported, searchTasks, shortName, type Task, updateTask, viewerOf, visibleTo,
 } from "./store.ts";
 import { backOf, detailPage, dockView, errorOf, listsPage, reviewPage, styles, taskHref, todayCard, type View } from "./view.ts";
@@ -129,6 +129,41 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
 
   const viewOf = (ctx: PackContext, viewer: string): View => ({ today: today(ctx), viewer, team: ctx.hosted });
 
+  const formatTaskDetail = async (ctx: PackContext, t: Task, day: string): Promise<string> => {
+    const acts = await activityOf(ctx.db, t.id, 10);
+    const out = [lineOf(t, day), `Made by ${shortName(t.createdBy) || "the owner"}, ${new Date(t.createdAt).toISOString().slice(0, 10)}.`];
+    if (t.notes.trim()) out.push(`Notes:\n${t.notes.trim().slice(0, 2500)}`);
+    if (t.links.length) out.push(`Links:\n${t.links.map((l) => `- ${l.kind} ${l.ref}${l.label ? ` (${l.label})` : ""}`).join("\n")}`);
+    if (acts.length)
+      out.push(`Recent activity:\n${acts.map((x) => `- ${new Date(x.at).toISOString().slice(0, 10)} ${shortName(x.who) || "owner"} ${x.what}${x.detail ? `: ${x.detail}` : ""}${x.text ? `: ${x.text.slice(0, 300)}` : ""}`).join("\n")}`);
+    return out.join("\n\n");
+  };
+
+  const repoShort = (s: string) => s.split("/").pop()?.toLowerCase() ?? s.toLowerCase();
+  const matchesScope = (t: Task, filter: { repo?: string; area?: string }): boolean => {
+    if (filter.area) {
+      const a = filter.area.trim().toLowerCase().replace(/^#/, "");
+      if (a && t.area.toLowerCase() !== a) return false;
+    }
+    if (filter.repo) {
+      const full = filter.repo.trim().toLowerCase();
+      const short = repoShort(full);
+      if (short) {
+        const hay = `${t.area} ${t.title} ${t.notes} ${t.links.map((l) => `${l.ref} ${l.label ?? ""}`).join(" ")}`.toLowerCase();
+        if (t.area.toLowerCase() !== short && !hay.includes(full) && !hay.includes(short)) return false;
+      }
+    }
+    return true;
+  };
+
+  const rankedOpen = async (ctx: PackContext, filter: { repo?: string; area?: string }): Promise<{ day: string; tasks: Task[] }> => {
+    await reload(ctx).catch(() => {});
+    const day = today(ctx);
+    const lists = listsOf(shared(), day, now());
+    const ordered = [...lists.now, ...lists.next, ...lists.waiting, ...lists.inbox];
+    return { day, tasks: ordered.filter((t) => matchesScope(t, filter)) };
+  };
+
   // ── Bino ──
 
   const lookups = (ctx: PackContext): LookupKind[] => [
@@ -183,14 +218,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         const id = idOf(a.id);
         const t = id ? await getTask(ctx.db, id) : undefined;
         if (!t || t.private) return `No shared task ${clean(a.id, 20)}.`;
-        const day = today(ctx);
-        const acts = await activityOf(ctx.db, t.id, 10);
-        const out = [lineOf(t, day), `Made by ${shortName(t.createdBy) || "the owner"}, ${new Date(t.createdAt).toISOString().slice(0, 10)}.`];
-        if (t.notes.trim()) out.push(`Notes:\n${t.notes.trim().slice(0, 2500)}`);
-        if (t.links.length) out.push(`Links:\n${t.links.map((l) => `- ${l.kind} ${l.ref}${l.label ? ` (${l.label})` : ""}`).join("\n")}`);
-        if (acts.length)
-          out.push(`Recent activity:\n${acts.map((x) => `- ${new Date(x.at).toISOString().slice(0, 10)} ${shortName(x.who) || "owner"} ${x.what}${x.detail ? `: ${x.detail}` : ""}${x.text ? `: ${x.text.slice(0, 300)}` : ""}`).join("\n")}`);
-        return out.join("\n\n");
+        return formatTaskDetail(ctx, t, today(ctx));
       },
     },
   ];
@@ -378,11 +406,137 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     ];
   };
 
+  const orient = (ctx: PackContext): PackOrient => ({
+    async brief(repo) {
+      const { day, tasks } = await rankedOpen(ctx, { repo });
+      if (!tasks.length) return undefined;
+      return tasks.slice(0, 20).map((t) => `- ${lineOf(t, day)}`).join("\n");
+    },
+    async next(filter) {
+      const { day, tasks } = await rankedOpen(ctx, filter);
+      return tasks.slice(0, 30).map((t) => lineOf(t, day));
+    },
+  });
+
+  const tools = (ctx: PackContext): PackTool[] => [
+    {
+      name: "next",
+      readOnly: true,
+      description: "Prioritized open shared tasks (Now first, then Next and Waiting), optionally filtered by area or repo. Read-only.",
+      input: {
+        type: "object",
+        properties: {
+          area: { type: "string", description: "Area filter, e.g. skribb", maxLength: 40 },
+          repo: { type: "string", description: "Repo filter, e.g. owner/repo or repo", maxLength: 120 },
+          limit: { type: "number", description: "Max tasks to return (1-50, default 20)", minimum: 1, maximum: 50 },
+        },
+      },
+      async run(args) {
+        const area = clean(args.area, 40);
+        const repo = clean(args.repo, 120);
+        const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.round(args.limit) : 20;
+        const limit = Math.max(1, Math.min(50, rawLimit));
+        const { day, tasks } = await rankedOpen(ctx, { ...(area ? { area } : {}), ...(repo ? { repo } : {}) });
+        if (!tasks.length) return { text: "No open shared tasks match." };
+        const shown = tasks.slice(0, limit).map((t) => lineOf(t, day));
+        return { text: `${tasks.length} open shared task${tasks.length === 1 ? "" : "s"} (today is ${day}):\n${shown.join("\n")}${tasks.length > limit ? `\n… and ${tasks.length - limit} more` : ""}` };
+      },
+    },
+    {
+      name: "claim",
+      description: "Claim an open shared task (e.g. T-42): sets status to doing, records a claim note in activity, and returns full task details. Refuses private or closed tasks.",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task id, e.g. T-42", maxLength: 20 },
+          agent: { type: "string", description: "Agent or harness name claiming the task", maxLength: 60 },
+          note: { type: "string", description: "Optional short plan or worktree note", maxLength: 500 },
+        },
+        required: ["id"],
+      },
+      async run(args, _c, call) {
+        const id = idOf(args.id);
+        if (!id) return { text: "Give a valid task id, e.g. T-42.", error: true };
+        const t = await getTask(ctx.db, id);
+        if (!t || t.private) return { text: `No shared task ${label(id)}.`, error: true };
+        if (!isOpen(t)) return { text: `${label(t.id)} is already ${t.status}.`, error: true };
+        const who = clean(args.agent, 60) || clean(call.repo, 60) || "agent";
+        const note = clean(args.note, 500);
+        const at = now();
+        let current = t;
+        if (t.status !== "doing") {
+          current = (await updateTask(ctx.db, t, { status: "doing" }, who, at)).task;
+        }
+        await addActivity(ctx.db, current.id, who, "claimed", call.repo ? `in ${call.repo}` : "", note || null, at);
+        await ctx.logged({ kind: "status", target: label(current.id), detail: `claimed by ${who}`.slice(0, 200), ok: true });
+        await wrote(ctx);
+        return { text: await formatTaskDetail(ctx, current, today(ctx)) };
+      },
+    },
+    {
+      name: "handoff",
+      description: "Record a structured handoff note on a shared task (e.g. T-42) and optionally update status (next, waiting, done), waiting_on, or attach a PR URL.",
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task id, e.g. T-42", maxLength: 20 },
+          summary: { type: "string", description: "What was done, what remains, and any open questions", maxLength: 3500 },
+          status: { type: "string", enum: ["next", "waiting", "done"], description: "Optional new status" },
+          waiting_on: { type: "string", description: "Who or what it waits on", maxLength: 120 },
+          pr: { type: "string", description: "Optional https:// pull request URL", maxLength: 300 },
+          agent: { type: "string", description: "Agent or harness name leaving the handoff", maxLength: 60 },
+        },
+        required: ["id", "summary"],
+      },
+      async run(args, _c, call) {
+        const id = idOf(args.id);
+        if (!id) return { text: "Give a valid task id, e.g. T-42.", error: true };
+        const t = await getTask(ctx.db, id);
+        if (!t || t.private) return { text: `No shared task ${label(id)}.`, error: true };
+        const summary = typeof args.summary === "string" ? args.summary.replace(/\r\n?/g, "\n").trim().slice(0, 3500) : "";
+        if (!summary) return { text: "Give a handoff summary.", error: true };
+        const patch: Patch = {};
+        if (args.status !== undefined) {
+          const st = clean(args.status, 20).toLowerCase();
+          if (st !== "next" && st !== "waiting" && st !== "done") return { text: "Status must be next, waiting, or done.", error: true };
+          patch.status = st;
+        }
+        if (args.waiting_on !== undefined) {
+          const w = clean(args.waiting_on, 120);
+          if (w) patch.waitingOn = w;
+        }
+        if (args.pr !== undefined) {
+          const rawPr = clean(args.pr, 300);
+          const prUrl = rawPr ? safeUrl(rawPr) : "";
+          if (!prUrl || !prUrl.startsWith("https://")) return { text: "PR link must be an https:// URL.", error: true };
+          if (!t.links.some((l) => l.ref === prUrl) && t.links.length < MAX_LINKS) {
+            patch.links = [...t.links, { kind: "url", ref: prUrl, label: "PR" }];
+          }
+        }
+        const who = clean(args.agent, 60) || clean(call.repo, 60) || "agent";
+        const at = now();
+        let current = t;
+        let changed: string[] = [];
+        if (Object.keys(patch).length) {
+          const r = await updateTask(ctx.db, t, patch, who, at);
+          current = r.task;
+          changed = r.changed;
+        } else {
+          await ctx.db.prepare("UPDATE tasks_items SET updated_at = ? WHERE id = ?").bind(at, current.id).run();
+        }
+        await addActivity(ctx.db, current.id, who, "handoff", changed.join("; ").slice(0, 500), summary, at);
+        await ctx.logged({ kind: "comment", target: label(current.id), detail: `handoff by ${who}`.slice(0, 200), ok: true });
+        await wrote(ctx);
+        return { text: `Handoff recorded on ${label(current.id)} (${current.status})${changed.length ? `: ${changed.join("; ")}` : ""}.` };
+      },
+    },
+  ];
+
   return {
     kept: () => kept,
     manifest: {
-      api: "2.7",
-      version: "0.4.0",
+      api: "2.11",
+      version: "0.5.0",
       id: ID,
       name: "Tasks",
       description: "A task list of Dovre's own, for one person or a team, in My list's place: quick-add, Now/Next/Waiting/Inbox, a weekly review, comments and links, and Bino reading and proposing changes.",
@@ -542,6 +696,8 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       return [{ id: "now", render: todayCard({ today: day, viewer: who, team: ctx.hosted, now: nowOf(mine, day), inbox: mine.filter((t) => t.status === "inbox").length, overdue: mine.filter((t) => late(t, day)).length }) }];
     },
     lookups,
+    orient,
+    tools,
     acts,
     // My list as Bino, search, New work and other packs read and add to it, for whoever's asking.
     shares: (ctx): { list: ListShare } => ({
