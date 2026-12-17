@@ -1,6 +1,6 @@
 # Working on dovre-packs issues
 
-Same process as core: follow **[bergaaberg/dovre CONTRIBUTING.md](https://github.com/bergaaberg/dovre/blob/main/CONTRIBUTING.md)** step by step. Claim the issue, work on a branch, run the gate, open a PR that links the issue, and let the arbiter review and merge it. Never commit to `main`, never merge, never deploy.
+Same process as core: follow **[bergaaberg/dovre CONTRIBUTING.md](https://github.com/bergaaberg/dovre/blob/main/CONTRIBUTING.md)** step by step. Claim the issue, work on a branch, run the gate, open a PR that links the issue, and let the arbiter review and merge it. Never commit to `main`, never deploy; only merge a PR when the maintainer explicitly asks you to.
 
 These rules are specific to this repo:
 
