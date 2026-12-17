@@ -26,7 +26,7 @@ test("driftNeeds: one per missing thing and per orphan, keyed by what it is, lin
 });
 
 test("topoBrief: the repos out of line, the first linked to its Dossier or Apps; orphans after; empty when all is in line", () => {
-  const shop = entry("shop", "name: shop\ntier: active\n");
+  const shop = entry("shop", "name: shop\ntier: active\ndocs:\n  architecture: ARCHITECTURE.md\n  rules: AGENTS.md\n");
   const lab = entry("lab", "name: lab\ntier: scratch\nruns:\n  workers: [lab]\n");
   const findings = checkRules({ entries: [shop, lab] });
   assert.deepEqual(findings.map((f) => f.repo), ["lab", "shop"]);

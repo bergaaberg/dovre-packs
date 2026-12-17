@@ -105,15 +105,15 @@ function repoLinks(entry: TopoEntry, hosted: boolean): Html {
 /** What the page knows about drift: whether Cloudflare is set up, its last read, and the findings. */
 export type DriftView = { configured: boolean; read?: CloudRead; drift?: Drift; /** Some file declares Cloudflare runs. */ declares: boolean };
 
-/** What the page knows about the rules: the findings, which rules are off, and words in TOPO_RULES_OFF that aren't rules. */
-export type RulesView = { findings: Finding[]; off: Set<RuleId>; unknown: string[] };
+/** What the page knows about the rules: the findings, which rules are off, unknown words in TOPO_RULES_OFF, and invalid TOPO_BOUNDARIES rules. */
+export type RulesView = { findings: Finding[]; off: Set<RuleId>; unknown: string[]; invalidBoundaries?: string[] };
 
 /** Host slots rendered on an app's Dossier page (`topo/app-*`). */
 export type AppSlots = { status: Html[]; work: Html[]; activity: Html[]; checks: Html[] };
 
-/** Topo's panel on Settings: each rule and whether it's on. */
-export function rulesSettings(off: Set<RuleId>, unknown: string[]): Html {
-  return html`<p class="notes">Rules: ${RULES.map((r, i) => html`${i ? "; " : ""}<code>${r.id}</code> ${off.has(r.id) ? "(off)" : "(on)"} ${r.about}`)}${unknown.length ? html` Not rules, so ignored: ${unknown.join(", ")}.` : ""} Switch one off by naming it in <code>TOPO_RULES_OFF</code>.</p>`;
+/** Topo's panel on Settings: each rule, whether it's on, and configured boundaries. */
+export function rulesSettings(off: Set<RuleId>, unknown: string[], invalidBoundaries: string[] = []): Html {
+  return html`<p class="notes">Rules: ${RULES.map((r, i) => html`${i ? "; " : ""}<code>${r.id}</code> ${off.has(r.id) ? "(off)" : "(on)"} ${r.about}`)}${unknown.length ? html` Not rules, so ignored: ${unknown.join(", ")}.` : ""} Switch one off by naming it in <code>TOPO_RULES_OFF</code>.</p><p class="notes">Boundaries (<code>TOPO_BOUNDARIES</code>): comma- or newline-separated rules like <code>publishing -> !internal</code> or <code>tier:active -> !tier:scratch</code>.${invalidBoundaries.length ? html` Invalid (ignored): ${invalidBoundaries.join(", ")}.` : ""}</p>`;
 }
 
 // ── Glyphs & shared pieces ────────────────────────────────────────────────
@@ -369,6 +369,9 @@ function notices(o: { hosted: boolean; reads?: { checkouts: boolean; forge: bool
   }
   if (o.rules?.unknown.length) {
     out.push(Notice({ tone: "warn", children: html`<code>TOPO_RULES_OFF</code> names ${o.rules.unknown.length === 1 ? "something that isn't a rule" : "things that aren't rules"}: ${o.rules.unknown.join(", ")}. The rules are ${RULES.map((x, i) => html`${i ? ", " : ""}<code>${x.id}</code>`)}.` }));
+  }
+  if (o.rules?.invalidBoundaries?.length) {
+    out.push(Notice({ tone: "warn", children: html`<code>TOPO_BOUNDARIES</code> has invalid ${o.rules.invalidBoundaries.length === 1 ? "rule" : "rules"} (ignored): ${o.rules.invalidBoundaries.join(", ")}. Use <code>from -> !to</code> (e.g. <code>publishing -> !internal</code>).` }));
   }
   return out;
 }

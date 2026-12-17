@@ -10,16 +10,22 @@
  */
 import { KINDS, type Peak, type Resource, runsIn } from "@bergaaberg/peak";
 import { claimer } from "./drift.ts";
-import type { TopoEntry, TopoProblem, TopoRepo } from "./scan.ts";
+import { domainOf, type TopoEntry, type TopoProblem, type TopoRepo } from "./scan.ts";
 
 export const RULES = [
   { id: "owner", about: "An active repo names an owner." },
   { id: "component", about: "In a repo with components, every runs entry names one." },
   { id: "scratch-runs-nothing", about: "A scratch repo runs nothing in production." },
   { id: "uses", about: "A used repo is followed, has a peak.yaml and isn't deprecated, and its what names one of its runs entries." },
+  { id: "architecture-doc", about: "An active repo declares docs.architecture in peak.yaml." },
+  { id: "rules-doc", about: "An active repo declares docs.rules or ships AGENTS.md / CLAUDE.md." },
+  { id: "boundary", about: "Active/maintained repos don't use scratch repos, and dependencies obey TOPO_BOUNDARIES." },
 ] as const;
 
 export type RuleId = (typeof RULES)[number]["id"];
+
+export type BoundarySelector = { kind: "tier" | "domain"; value: string };
+export type BoundaryRule = { from: BoundarySelector; to: BoundarySelector; raw: string };
 
 /** One rule finding: which file, what's wrong, and what fixes it. */
 export type Finding = TopoRepo & { file: string; rule: RuleId; why: string; fix: string; /** For `uses`: the used repo (`owner/name`) it's about. */ uses?: string };
@@ -36,9 +42,37 @@ export function rulesOff(setting: string | undefined): { off: Set<RuleId>; unkno
   return { off, unknown };
 }
 
+const BOUNDARY_ITEM = /^(?:(tier|domain):)?([a-z][a-z0-9-]*)\s*->\s*!(?:(tier|domain):)?([a-z][a-z0-9-]*)$/i;
+
+/** Parses `TOPO_BOUNDARIES` rules (`<from> -> !<to>` where each side is `tier:<slug>`, `domain:<slug>`, or `<domain>`). */
+export function parseBoundaries(setting: string | undefined): { rules: BoundaryRule[]; invalid: string[] } {
+  const rules: BoundaryRule[] = [];
+  const invalid: string[] = [];
+  for (const raw of (setting ?? "").split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean)) {
+    const m = BOUNDARY_ITEM.exec(raw);
+    if (!m) {
+      if (!invalid.includes(raw)) invalid.push(raw);
+      continue;
+    }
+    const fromKind = (m[1]?.toLowerCase() ?? "domain") as "tier" | "domain";
+    const fromValue = m[2]!.toLowerCase();
+    const toKind = (m[3]?.toLowerCase() ?? "domain") as "tier" | "domain";
+    const toValue = m[4]!.toLowerCase();
+    rules.push({
+      from: { kind: fromKind, value: fromValue },
+      to: { kind: toKind, value: toValue },
+      raw: `${fromKind === "tier" ? "tier:" : ""}${fromValue} -> !${toKind === "tier" ? "tier:" : ""}${toValue}`,
+    });
+  }
+  return { rules, invalid };
+}
+
 const lower = (s: string) => s.toLowerCase();
 const short = (repo: string) => lower(repo.replace(/^.*\//, ""));
 const envsOf = (peak: Peak) => ["production", ...Object.keys(peak.environments ?? {}).filter((e) => e !== "production")];
+
+const matchesSelector = (sel: BoundarySelector, e: TopoEntry): boolean =>
+  sel.kind === "tier" ? lower(e.peak.tier ?? "active") === sel.value : lower(domainOf(e) ?? "") === sel.value;
 
 /** Every runs entry in every environment, once per kind and name, with the environments that list it. */
 function allRuns(peak: Peak): { kind: (typeof KINDS)[number]; r: Resource; envs: string[] }[] {
@@ -59,6 +93,7 @@ function allRuns(peak: Peak): { kind: (typeof KINDS)[number]; r: Resource; envs:
 }
 
 const named = (list: { kind: string; r: Resource }[]) => list.map(({ kind, r }) => `${kind} ${r.name}`).join(", ");
+const RULES_FILENAME = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i;
 
 export type RulesInput = {
   entries: TopoEntry[];
@@ -73,6 +108,10 @@ export type RulesInput = {
   /** Repos the forge couldn't read this time (`owner/name`): not judged. */
   unread?: string[];
   off?: Set<RuleId>;
+  /** Configured dependency boundaries (`TOPO_BOUNDARIES`). */
+  boundaries?: BoundaryRule[];
+  /** Optional local checkout check for AGENTS.md / CLAUDE.md when `docs.rules` is omitted. */
+  hasRulesFile?: (e: TopoEntry) => boolean;
 };
 
 export function checkRules(o: RulesInput): Finding[] {
@@ -94,6 +133,17 @@ export function checkRules(o: RulesInput): Finding[] {
       add("owner", "It's active, but names no owner.", "Add owner: @user or @org/team at the top of the file.");
     }
 
+    if (!off.has("architecture-doc") && tier === "active" && !peak.docs.architecture?.trim()) {
+      add("architecture-doc", "It's active, but declares no docs.architecture.", "Add docs.architecture: ARCHITECTURE.md (or docs/ARCHITECTURE.md) in peak.yaml.");
+    }
+
+    if (!off.has("rules-doc") && tier === "active") {
+      const hasDoc = !!peak.docs.rules?.trim() || Object.values(peak.docs ?? {}).some((p) => RULES_FILENAME.test(p.trim())) || !!o.hasRulesFile?.(e);
+      if (!hasDoc) {
+        add("rules-doc", "It's active, but has no rules doc (AGENTS.md / CLAUDE.md).", "Add AGENTS.md (or CLAUDE.md) and point docs.rules at it in peak.yaml.");
+      }
+    }
+
     if (!off.has("component") && peak.components.length) {
       const bare = allRuns(peak).filter(({ r }) => !r.component);
       if (bare.length) add("component", `${bare.length === 1 ? "A runs entry names" : `${bare.length} runs entries name`} no component: ${named(bare)}.`, `Give each a component: one of ${peak.components.map((c) => c.name).join(", ")}.`);
@@ -105,25 +155,34 @@ export function checkRules(o: RulesInput): Finding[] {
       if (list.length) add("scratch-runs-nothing", `It's scratch, but runs ${named(list)} in production.`, "Raise its tier, or move them under an environment other than production.");
     }
 
-    if (!off.has("uses")) {
-      for (const u of peak.uses) {
-        if (!("repo" in u)) continue;
-        const target = u.repo;
-        if (!owners.has(lower(target.split("/")[0]!)) || unread.has(lower(target))) continue;
-        if (e.full && lower(e.full) === lower(target)) continue;
-        const used = find(o.entries, target);
-        if (!used) {
-          if (find(o.problems ?? [], target)) continue;
-          if (find(o.bare ?? [], target)) add("uses", `It uses ${target}, which has no peak.yaml.`, `Write a peak.yaml in ${target}, or drop it from uses.`, target);
-          else if (o.followedKnown) add("uses", `It uses ${target}, which isn't followed (archived, renamed or gone).`, `Point uses at the repo's current name, or drop it.`, target);
-          continue;
+    for (const u of peak.uses) {
+      if (!("repo" in u)) continue;
+      const target = u.repo;
+      if (unread.has(lower(target))) continue;
+      if (e.full && lower(e.full) === lower(target)) continue;
+      const used = find(o.entries, target);
+      if (!off.has("boundary") && used) {
+        if ((tier === "active" || tier === "maintained") && lower(used.peak.tier ?? "") === "scratch") {
+          add("boundary", `It uses ${target}, which is scratch.`, `Raise ${target}'s tier or drop it from uses.`, target);
         }
-        if (lower(used.peak.tier ?? "") === "deprecated") add("uses", `It uses ${target}, which is deprecated.`, `Move off ${target}, then drop it from uses.`, target);
-        if (u.what) {
-          const theirs = allRuns(used.peak).map(({ r }) => r);
-          if (!theirs.some((r) => r.name === u.what) && !claimer(theirs, u.what)) {
-            add("uses", `It uses ${u.what} from ${target}, which runs no such thing.`, theirs.length ? `Name one of its runs entries (${theirs.slice(0, 6).map((r) => r.name).join(", ")}${theirs.length > 6 ? ", …" : ""}), or drop what.` : `Add it under runs in ${target}, or drop what.`, target);
+        for (const b of o.boundaries ?? []) {
+          if (matchesSelector(b.from, e) && matchesSelector(b.to, used)) {
+            add("boundary", `It uses ${target}, breaking boundary rule ${b.raw}.`, `Remove ${target} from uses or update TOPO_BOUNDARIES.`, target);
           }
+        }
+      }
+      if (off.has("uses") || !owners.has(lower(target.split("/")[0]!))) continue;
+      if (!used) {
+        if (find(o.problems ?? [], target)) continue;
+        if (find(o.bare ?? [], target)) add("uses", `It uses ${target}, which has no peak.yaml.`, `Write a peak.yaml in ${target}, or drop it from uses.`, target);
+        else if (o.followedKnown) add("uses", `It uses ${target}, which isn't followed (archived, renamed or gone).`, `Point uses at the repo's current name, or drop it.`, target);
+        continue;
+      }
+      if (lower(used.peak.tier ?? "") === "deprecated") add("uses", `It uses ${target}, which is deprecated.`, `Move off ${target}, then drop it from uses.`, target);
+      if (u.what) {
+        const theirs = allRuns(used.peak).map(({ r }) => r);
+        if (!theirs.some((r) => r.name === u.what) && !claimer(theirs, u.what)) {
+          add("uses", `It uses ${u.what} from ${target}, which runs no such thing.`, theirs.length ? `Name one of its runs entries (${theirs.slice(0, 6).map((r) => r.name).join(", ")}${theirs.length > 6 ? ", …" : ""}), or drop what.` : `Add it under runs in ${target}, or drop what.`, target);
         }
       }
     }

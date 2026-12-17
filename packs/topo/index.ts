@@ -7,8 +7,10 @@
  * Cloudflare drift, runs peak rules, injects slots (`/agents/new`, PR cards, New work), provides
  * Bino/MCP orientation, and opens peak.yaml fix PRs (`topo.peak-pr`).
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { Context } from "hono";
-import { type AppEnv, type Html, type LookupKind, type Pack, type PackContext, type PackOrient, type Snapshot, strictOrigin } from "dovre/pack.ts";
+import { type AppEnv, type Html, type LookupKind, type Pack, type PackContext, type PackOrient, type PackTool, type Snapshot, strictOrigin } from "dovre/pack.ts";
 import { TopoCatalog } from "./catalog.ts";
 import { CloudInventory } from "./cloud.ts";
 import { declaresCloudflare, drift } from "./drift.ts";
@@ -16,8 +18,8 @@ import { type FixDone, runFix, WRITE } from "./fix.ts";
 import { ForgeCatalog } from "./forge.ts";
 import { appHref, keyOf, topoModel } from "./map.ts";
 import { driftNeeds, RING, topoBrief } from "./needs.ts";
-import { topoChecksLines, topoMapLines, topoRepoBrief } from "./orient.ts";
-import { checkRules, rulesOff } from "./rules.ts";
+import { matchOwns, topoChecksLines, topoMapLines, topoRepoBrief, topoReviewContext } from "./orient.ts";
+import { checkRules, parseBoundaries, rulesOff } from "./rules.ts";
 import { domainOf, TopoScanner } from "./scan.ts";
 import { CSS } from "./style.ts";
 import { appsPage, binoLines, componentField, dossierPage, driftLines, type DriftView, notFoundAppPage, prFacts, prLead, projectsPanel, ruleLines, type RulesView, rulesSettings } from "./view.ts";
@@ -27,7 +29,8 @@ export { ForgeCatalog, type ForgeRead } from "./forge.ts";
 export { TopoCatalog, type Coverage } from "./catalog.ts";
 export { CloudInventory, type CloudRead } from "./cloud.ts";
 export { drift, type Drift, type Missing, type Orphan } from "./drift.ts";
-export { checkRules, type Finding, RULES, type RuleId, rulesOff } from "./rules.ts";
+export { checkRules, type Finding, parseBoundaries, RULES, type RuleId, rulesOff } from "./rules.ts";
+export { matchOwns, topoReviewContext } from "./orient.ts";
 export { driftNeeds, RING, topoBrief } from "./needs.ts";
 export { appHref, appsAt, topoModel } from "./map.ts";
 export { claimText, dropText, runFix, startText, wranglerRuns } from "./fix.ts";
@@ -73,6 +76,7 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
   const rulesOf = (ctx: PackContext): RulesView => {
     const t = of(ctx);
     const { off, unknown } = rulesOff(ctx.env.TOPO_RULES_OFF);
+    const { rules: boundaries, invalid: invalidBoundaries } = parseBoundaries(ctx.env.TOPO_BOUNDARIES);
     const f = ctx.forge();
     const read = t.forge?.peek();
     const findings = checkRules({
@@ -83,8 +87,10 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
       followedKnown: !!read && !read.error,
       unread: read?.failed,
       off,
+      boundaries,
+      hasRulesFile: (e) => !!e.dir && (existsSync(join(e.dir, "AGENTS.md")) || existsSync(join(e.dir, "CLAUDE.md"))),
     });
-    return { findings, off, unknown };
+    return { findings, off, unknown, ...(invalidBoundaries.length ? { invalidBoundaries } : {}) };
   };
   /** The catalog over the code folder and the forge (made on first use, so every hook works before init too). */
   const of = (ctx: PackContext): TopoCatalog => {
@@ -113,12 +119,18 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
     const bad = t.problems().find((p) => p.full?.toLowerCase() === q || p.repo.toLowerCase() === q || (p.full ?? p.repo).replace(/^.*\//, "").toLowerCase() === qs);
     return bad ? `**${bad.full ?? bad.repo}** has an invalid \`${bad.file}\`: ${bad.problems.join("; ")}` : undefined;
   };
-  const checksLines = (ctx: PackContext, repo?: string) =>
-    topoChecksLines({ findings: rulesOf(ctx).findings, problems: of(ctx).problems(), drift: driftOf(ctx).drift, ...(repo ? { repo } : {}) });
+  const checksLines = (ctx: PackContext, repo?: string, includeWarnings = false) =>
+    topoChecksLines({
+      findings: rulesOf(ctx).findings,
+      problems: of(ctx).problems(),
+      drift: driftOf(ctx).drift,
+      ...(includeWarnings ? { warnings: of(ctx).list() } : {}),
+      ...(repo ? { repo } : {}),
+    });
   return {
     manifest: {
-      api: "2.11",
-      version: "1.3.0",
+      api: "2.13",
+      version: "1.4.0",
       id: "topo",
       name: "Topo",
       description: "App catalog and architecture dossiers from peak.yaml: domains, tiers, components, docs, dependencies, and Cloudflare drift",
@@ -140,7 +152,8 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
           secret: true,
           help: "Workers Scripts, D1, Workers KV Storage, Workers R2 Storage and Queues Read. Without it Topo doesn't check drift.",
         },
-        { key: "TOPO_RULES_OFF", label: "Rules switched off", help: "Rule ids, comma-separated: owner, component, scratch-runs-nothing, uses. Every rule is on unless named here." },
+        { key: "TOPO_RULES_OFF", label: "Rules switched off", help: "Rule ids, comma-separated: owner, component, scratch-runs-nothing, uses, architecture-doc, rules-doc, boundary. Every rule is on unless named here." },
+        { key: "TOPO_BOUNDARIES", label: "Dependency boundaries", help: "Comma- or newline-separated rules like publishing -> !internal, tier:active -> !tier:scratch." },
       ],
       rings: [{ kind: RING, label: "Topo finds drift", hint: "Something a peak.yaml declares isn't on Cloudflare, or something there is in no peak.yaml", off: true }],
       paths: ["apps", "atlas"],
@@ -205,14 +218,35 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
         },
       },
     ],
+    tools: (ctx): PackTool[] => [
+      {
+        name: "checks",
+        description: "Run Topo's portfolio architecture, rules, boundary, and Cloudflare drift checks (across all repos or for one repo).",
+        readOnly: true,
+        input: {
+          type: "object",
+          properties: {
+            repo: { type: "string", description: "Optional repo name or owner/name" },
+            include_warnings: { type: "boolean", description: "Include peak.yaml parser warnings" },
+          },
+        },
+        run(args) {
+          const repo = typeof args.repo === "string" && args.repo.trim() ? args.repo.trim() : undefined;
+          const includeWarnings = args.include_warnings === true;
+          const lines = checksLines(ctx, repo, includeWarnings);
+          return { text: lines.length ? lines.join("\n") : repo ? `All Topo checks clear for ${repo}.` : "All Topo checks clear." };
+        },
+      },
+    ],
     settings: (ctx) => {
-      const { off, unknown } = rulesOff(ctx.env.TOPO_RULES_OFF);
-      return rulesSettings(off, unknown);
+      const { off, unknown, invalidBoundaries } = rulesOf(ctx);
+      return rulesSettings(off, unknown, invalidBoundaries);
     },
     slots: (ctx) => ({
       "agents.new": ({ repo }) => componentField(repo, of(ctx).get(repo)),
       "pr.lead": ({ repo }) => prLead(of(ctx).get(repo)),
       "pr.facts": ({ repo }) => prFacts(of(ctx).entry(repo)),
+      "review.context": ({ repo, files }) => topoReviewContext(of(ctx).entry(repo), files),
       "work.new": () => projectsPanel(of(ctx).list(), ctx.hosted),
     }),
     routes: (app, ctx) => {
