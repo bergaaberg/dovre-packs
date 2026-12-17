@@ -1,34 +1,26 @@
 /**
- * Topo (dovre#147): what each repo is, from its peak.yaml (bergaaberg/peak). Locally it reads the
- * checkouts right under the code folder, and the forge's copies (default branch) for the followed
- * repos that aren't checked out; hosted it reads the forge only (dovre-packs#68 step 1). Its page
- * (/topo, with coverage: repos without a file, files with problems or warnings), Bino's lines about
- * the repos, and what it puts in core pages through slots: the component picker on /agents/new, a
- * PR's tier and docs on /prs, the Projects on New work. It needs `@bergaaberg/peak` in the instance
- * (`pnpm add github:bergaaberg/peak#v0.2.0`). With a Cloudflare account and a read-only token set,
- * it also checks drift (step 2): what the files declare on Cloudflare and isn't there, and what's
- * there that no file claims. Its rules (step 3) check owners, components, scratch repos and what
- * each repo uses; TOPO_RULES_OFF switches some off. The page draws it all as a map (dovre-packs#72):
- * the repos by tier, what each uses, and the findings on the repo they're about; TOPO_MAP picks the
- * style (lanes, rings, terrain, or off for the list alone). Drift is a need on Today, ringing as
- * topo-drift once switched on, and Today's opening line says which repos are out of line (step 4).
- * Where the forge can open PRs (dovre#203), a card offers one fixing the file (step 5, fix.ts):
- * claim an orphan, take out a missing entry, or start a peak.yaml, each behind a Confirm of kind
- * topo.peak-pr.
+ * Topo (`topo`): app catalog & architecture dossiers from each repo's `peak.yaml` (bergaaberg/peak).
+ * Locally it reads checkouts under the code folder and the forge's copies (default branch) for
+ * un-checked-out repos; hosted it reads the forge. Serves `/apps` (catalog grouped by domain &
+ * tier) and `/apps/:id` (App Dossier hosting `topo/app-status`, `topo/app-work`, `topo/app-activity`,
+ * and `topo/app-checks` slots), keeping `/topo` and `/atlas` as 301 redirects. Also checks
+ * Cloudflare drift, runs peak rules, injects slots (`/agents/new`, PR cards, New work), provides
+ * Bino/MCP orientation, and opens peak.yaml fix PRs (`topo.peak-pr`).
  */
-import { type LookupKind, type Pack, type PackContext, type PackOrient, type Snapshot, strictOrigin } from "dovre/pack.ts";
+import type { Context } from "hono";
+import { type AppEnv, type Html, type LookupKind, type Pack, type PackContext, type PackOrient, type Snapshot, strictOrigin } from "dovre/pack.ts";
 import { TopoCatalog } from "./catalog.ts";
 import { CloudInventory } from "./cloud.ts";
 import { declaresCloudflare, drift } from "./drift.ts";
 import { type FixDone, runFix, WRITE } from "./fix.ts";
 import { ForgeCatalog } from "./forge.ts";
-import { mapStyle } from "./map.ts";
+import { appHref, keyOf, topoModel } from "./map.ts";
 import { driftNeeds, RING, topoBrief } from "./needs.ts";
 import { topoChecksLines, topoMapLines, topoRepoBrief } from "./orient.ts";
 import { checkRules, rulesOff } from "./rules.ts";
-import { TopoScanner } from "./scan.ts";
+import { domainOf, TopoScanner } from "./scan.ts";
 import { CSS } from "./style.ts";
-import { binoLines, componentField, driftLines, type DriftView, prFacts, prLead, projectsPanel, ruleLines, type RulesView, rulesSettings, topoPage } from "./view.ts";
+import { appsPage, binoLines, componentField, dossierPage, driftLines, type DriftView, notFoundAppPage, prFacts, prLead, projectsPanel, ruleLines, type RulesView, rulesSettings } from "./view.ts";
 
 export { TopoScanner, type TopoEntry, type TopoProblem, type TopoRepo } from "./scan.ts";
 export { ForgeCatalog, type ForgeRead } from "./forge.ts";
@@ -37,7 +29,7 @@ export { CloudInventory, type CloudRead } from "./cloud.ts";
 export { drift, type Drift, type Missing, type Orphan } from "./drift.ts";
 export { checkRules, type Finding, RULES, type RuleId, rulesOff } from "./rules.ts";
 export { driftNeeds, RING, topoBrief } from "./needs.ts";
-export { drawMap, mapStyle, type MapStyle, STYLES, topoModel } from "./map.ts";
+export { appHref, appsAt, topoModel } from "./map.ts";
 export { claimText, dropText, runFix, startText, wranglerRuns } from "./fix.ts";
 
 export type TopoDeps = {
@@ -67,7 +59,7 @@ export function lastPush(s: Snapshot | undefined): number | undefined {
 export function createTopoPack(o: TopoDeps = {}): Pack {
   let catalog: TopoCatalog | undefined;
   let cloud: CloudInventory | undefined;
-  /** How the last fix PR went, by the place it was asked from: shown once on its card. */
+  /** How the last fix PR went, by the place it was asked from: shown once on its page. */
   const done = new Map<string, FixDone>();
   const cloudOf = (ctx: PackContext) => (cloud ??= o.cloud ?? new CloudInventory({ env: () => ({ account: ctx.env.CF_ACCOUNT_ID, token: ctx.env.CF_API_TOKEN }) }));
   /** Drift as of the last reads: the files against the last Cloudflare read. */
@@ -87,7 +79,7 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
       entries: t.list(),
       problems: t.problems(),
       bare: t.bare(),
-      owners: (f?.owners ?? "").split(",").map((o) => o.trim()).filter(Boolean),
+      owners: (f?.owners ?? "").split(",").map((owner) => owner.trim()).filter(Boolean),
       followedKnown: !!read && !read.error,
       unread: read?.failed,
       off,
@@ -98,13 +90,12 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
   const of = (ctx: PackContext): TopoCatalog => {
     if (catalog) return catalog;
     const codeDir = ctx.hosted ? undefined : ctx.codeDir;
-    // Core's checkouts: the git repos directly under the code folder, narrowed to one in a pack session.
     const checkouts = () => ctx.checkouts?.() ?? [];
     const scanner = o.scanner ?? (codeDir ? new TopoScanner(codeDir, { names: checkouts }) : undefined);
     const forge = o.forge ?? new ForgeCatalog({ forge: () => ctx.forge() });
     return (catalog = new TopoCatalog({ scanner, forge, checkouts }));
   };
-  /** Fresh forge and Cloudflare reads, then the page's region redrawn. The forge's is read again after a push to a main branch. */
+  /** Fresh forge and Cloudflare reads, then the page's region redrawn. */
   const reload = async (ctx: PackContext, force = false) => {
     const f = of(ctx).forge;
     const c = cloudOf(ctx);
@@ -127,14 +118,20 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
   return {
     manifest: {
       api: "2.11",
-      version: "1.2.0",
+      version: "1.3.0",
       id: "topo",
       name: "Topo",
-      description: "What each repo is, from its peak.yaml: tier, components, rules and docs, and which repos have none",
+      description: "App catalog and architecture dossiers from peak.yaml: domains, tiers, components, docs, dependencies, and Cloudflare drift",
       domain: "general",
       markers: ["peak.yaml"],
       execution: "any",
       everyMs: 15 * 60_000,
+      hosts: [
+        { name: "app-status", about: "Live health, deployments, or runtime status shown on an app's Dossier" },
+        { name: "app-work", about: "Open tasks, bugs, or initiatives shown on an app's Dossier" },
+        { name: "app-activity", about: "Recent deploys, runs, or activity shown on an app's Dossier" },
+        { name: "app-checks", about: "Additional policy, architecture, or audit checks shown on an app's Dossier" },
+      ],
       settings: [
         { key: "CF_ACCOUNT_ID", label: "Cloudflare account id", help: "For drift: what the peak.yaml files declare on Cloudflare against what's there." },
         {
@@ -144,24 +141,34 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
           help: "Workers Scripts, D1, Workers KV Storage, Workers R2 Storage and Queues Read. Without it Topo doesn't check drift.",
         },
         { key: "TOPO_RULES_OFF", label: "Rules switched off", help: "Rule ids, comma-separated: owner, component, scratch-runs-nothing, uses. Every rule is on unless named here." },
-        { key: "TOPO_MAP", label: "Map style", help: "lanes (the default: a lane per tier), rings (active in the middle), terrain (active at the summit), or off (the list alone)." },
       ],
       rings: [{ kind: RING, label: "Topo finds drift", hint: "Something a peak.yaml declares isn't on Cloudflare, or something there is in no peak.yaml", off: true }],
-      // Topo was called Atlas: old links and bookmarks land on /topo.
-      paths: ["atlas"],
+      paths: ["apps", "atlas"],
     },
     writes: [{ kind: WRITE, label: "Open a PR fixing a repo's peak.yaml" }],
     init: (ctx) => void of(ctx),
     refresh: (ctx) => reload(ctx),
     styles: CSS,
-    nav: () => [{ href: "/topo", title: "Topo", icon: "contours", group: "Code" }],
-    pages: () => [{ title: "Topo", href: "/topo", icon: "⎈", about: "The map of your repos: what each is and uses, by tier, with what's out of line drawn on it", also: ["topo", "atlas", "map", "peak", "range", "catalog", "manifest", "repos", "coverage"] }],
+    nav: () => [{ href: "/apps", title: "Apps", icon: "contours", group: "Apps" }],
+    pages: () => [{ title: "Apps", href: "/apps", icon: "⛰", about: "App catalog, architecture dossiers, ownership, and Cloudflare drift", also: ["apps", "topo", "atlas", "catalog", "peak", "range", "manifest", "repos", "coverage"] }],
+    finds: (ctx) =>
+      of(ctx)
+        .list()
+        .slice(0, 200)
+        .map((e) => {
+          const dom = domainOf(e);
+          return {
+            title: e.peak.name,
+            sub: `${dom ? `${dom} · ` : ""}${e.peak.tier} · ${e.full ?? e.repo}`,
+            href: appHref(e),
+            also: [e.repo, ...(e.full ? [e.full] : []), ...(dom ? [dom] : [])],
+          };
+        }),
     needs: (ctx) => {
       const d = driftOf(ctx);
       return d.read ? driftNeeds(d.drift, d.read.at) : [];
     },
     brief: (ctx) => topoBrief({ drift: driftOf(ctx).drift, findings: rulesOf(ctx).findings, problems: of(ctx).problems() }),
-    // Within Bino's 1500 characters a pack: drift first (what to act on), then the rules, then the repos.
     bino: (ctx) => {
       const d = driftLines(driftOf(ctx).drift, 500);
       const r = ruleLines(rulesOf(ctx).findings, 300);
@@ -175,7 +182,7 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
     lookups: (ctx): LookupKind[] => [
       {
         kind: "map",
-        when: "Catalog of repos with peak.yaml (tier, components, runs) and coverage counts.",
+        when: "Catalog of repos with peak.yaml (domain, tier, components, runs) and coverage counts.",
         fields: [],
         run: () => {
           const lines = topoMapLines(of(ctx).list(), of(ctx).coverage());
@@ -184,7 +191,7 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
       },
       {
         kind: "brief",
-        when: "A single repo's peak.yaml summary: tier, owner, components, docs, runs, dependencies, and any findings or drift.",
+        when: "A single repo's peak.yaml summary: domain, tier, owner, components, docs, runs, dependencies, and any findings or drift.",
         fields: [{ name: "repo", about: "repo name or owner/name", required: true, max: 120 }],
         run: (a) => briefText(ctx, a.repo ?? "") ?? `No peak.yaml found for ${a.repo ?? "?"}.`,
       },
@@ -200,7 +207,7 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
     ],
     settings: (ctx) => {
       const { off, unknown } = rulesOff(ctx.env.TOPO_RULES_OFF);
-      return rulesSettings(off, unknown, mapStyle(ctx.env.TOPO_MAP));
+      return rulesSettings(off, unknown);
     },
     slots: (ctx) => ({
       "agents.new": ({ repo }) => componentField(repo, of(ctx).get(repo)),
@@ -209,36 +216,63 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
       "work.new": () => projectsPanel(of(ctx).list(), ctx.hosted),
     }),
     routes: (app, ctx) => {
-      app.get("/atlas", (c) => c.redirect(`/topo${new URL(c.req.url).search}`, 301));
-      /** Fix PRs on the page, when the forge opens them, with how the last one asked from `at` went (once). */
-      const prOpts = (at?: string) => {
+      const prOpts = (...keys: string[]) => {
         const f = ctx.forge();
         if (!f?.propose || !f.file) return undefined;
-        const key = (at ?? "").toLowerCase();
-        const said = done.get(key);
-        done.delete(key);
+        let said: FixDone | undefined;
+        for (const k of keys) {
+          const low = k.toLowerCase();
+          if (!low) continue;
+          const hit = done.get(low);
+          if (hit) {
+            said = hit;
+            done.delete(low);
+            break;
+          }
+        }
         return { login: f.login, ...(said ? { said: { ok: said.ok, text: said.text, ...(said.ok ? { url: said.url } : {}) } } : {}) };
       };
-      app.use("/topo/pr", strictOrigin);
-      app.post("/topo/pr", async (c) => {
+
+      const ensureFresh = async (force: boolean) => {
+        const t = of(ctx);
+        if (force) t.scanner?.scan(true);
+        if (!ctx.forge()) await ctx.gathered();
+        await reload(ctx, force).catch((e) => ctx.log(`topo: ${String((e as Error)?.message ?? e)}`));
+        return t;
+      };
+
+      const handlePr = async (c: Context<AppEnv>) => {
         const t = of(ctx);
         const r = await runFix(await c.req.parseBody(), { entries: t.list(), drift: driftOf(ctx).drift, bare: t.bare() }, ctx.forge());
         if (done.size > 50) done.clear();
         done.set(r.key, r);
-        // The PR's branch changes nothing on the default branch, so the reads stay as they are.
-        return c.redirect(`/topo?at=${encodeURIComponent(r.key)}`, 303);
+        const target = t.entry(r.key);
+        return c.redirect(target ? appHref(target) : `/apps?at=${encodeURIComponent(r.key)}`, 303);
+      };
+
+      app.use("/apps/pr", strictOrigin);
+      app.post("/apps/pr", handlePr);
+      app.use("/topo/pr", strictOrigin);
+      app.post("/topo/pr", handlePr);
+
+      app.get("/atlas", (c) => c.redirect(`/apps${new URL(c.req.url).search}`, 301));
+      app.get("/topo", (c) => {
+        const url = new URL(c.req.url);
+        const at = url.searchParams.get("at");
+        if (at) {
+          const matched = of(ctx).entry(at);
+          if (matched) return c.redirect(appHref(matched), 301);
+        }
+        return c.redirect(`/apps${url.search}`, 301);
       });
-      app.get("/topo", async (c) => {
-        const t = of(ctx);
+
+      app.get("/apps", async (c) => {
         const force = c.req.query("refresh") === "1" || c.req.query("fresh") === "1";
-        if (force) t.scanner?.scan(true);
-        // The forge is known after the first gather; a first visit waits for it, as core pages do.
-        if (!ctx.forge()) await ctx.gathered();
-        await reload(ctx, force).catch((e) => ctx.log(`topo: ${String((e as Error)?.message ?? e)}`));
+        const t = await ensureFresh(force);
         return ctx.page(c, {
-          title: "Topo · Dovre",
-          current: "/topo",
-          body: topoPage({
+          title: "Apps · Dovre",
+          current: "/apps",
+          body: appsPage({
             entries: t.list(),
             coverage: t.coverage(),
             unread: t.unread(),
@@ -247,8 +281,59 @@ export function createTopoPack(o: TopoDeps = {}): Pack {
             drift: driftOf(ctx),
             rules: rulesOf(ctx),
             at: c.req.query("at"),
-            map: mapStyle(ctx.env.TOPO_MAP),
-            pr: prOpts(c.req.query("at")),
+            domain: c.req.query("domain"),
+            tier: c.req.query("tier"),
+            snapshot: ctx.snapshot(),
+            pr: prOpts(c.req.query("at") ?? ""),
+          }),
+        });
+      });
+
+      app.get("/apps/:id", async (c) => {
+        const force = c.req.query("refresh") === "1" || c.req.query("fresh") === "1";
+        const t = await ensureFresh(force);
+        const rawId = c.req.param("id");
+        const entry = t.entry(rawId);
+        if (!entry) {
+          const r = await ctx.page(c, { title: "App not found · Dovre", current: "/apps", body: notFoundAppPage(rawId) });
+          return new Response(r.body, { status: 404, headers: r.headers });
+        }
+        const driftView = driftOf(ctx);
+        const rulesView = rulesOf(ctx);
+        const coverage = t.coverage();
+        const model = topoModel({ entries: t.list(), coverage, findings: rulesView.findings, drift: driftView.drift });
+        const place = model.places.find((p) => p.key === keyOf(entry)) ?? model.places.find((p) => p.entry.repo.toLowerCase() === entry.repo.toLowerCase())!;
+        const domain = domainOf(entry);
+        const slotArg = {
+          repo: entry.repo,
+          full: entry.full ?? "",
+          name: entry.peak.name,
+          tier: entry.peak.tier,
+          domain: domain ?? "",
+          url: entry.peak.url ?? "",
+        };
+        const nonEmpty = (xs: (Html | "")[]) => xs.filter((x): x is Html => x !== "");
+        const slots = {
+          status: nonEmpty(ctx.fillOwn("app-status", slotArg)),
+          work: nonEmpty(ctx.fillOwn("app-work", slotArg)),
+          activity: nonEmpty(ctx.fillOwn("app-activity", slotArg)),
+          checks: nonEmpty(ctx.fillOwn("app-checks", slotArg)),
+        };
+        return ctx.page(c, {
+          title: `${entry.peak.name} · Apps · Dovre`,
+          current: "/apps",
+          body: dossierPage({
+            entry,
+            place,
+            model,
+            hosted: ctx.hosted,
+            slots,
+            snapshot: ctx.snapshot(),
+            unread: t.unread(),
+            drift: driftView,
+            rules: rulesView,
+            unusable: coverage.filter((f) => f.kind === "problems").length,
+            pr: prOpts(keyOf(entry), entry.repo),
           }),
         });
       });
