@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTopoPack, TopoScanner, type TopoEntry } from "../index.ts";
+import { createTopoPack, matchOwns, TopoScanner, type TopoEntry } from "../index.ts";
 import { appsPage, binoLines, dossierPage, draftPrompt, findingsPrompt, fixPrompt, foldNames } from "../view.ts";
 import { html, type PrSlotArg, type Slots } from "dovre/pack.ts";
 import { HOSTILE as H, assertInert, packApp, testContext } from "dovre/pack-testing.ts";
@@ -495,6 +495,35 @@ test("topo orient and lookups: map, brief, and checks read peak.yaml and rule fi
     assert.match(String(await lookups.brief!.run({ repo: "nope" }, ctx)), /No peak\.yaml found/);
     assert.match(String(await lookups.checks!.run({ repo: "quill" }, ctx)), /rule owner/);
     assert.match(String(await lookups.checks!.run({ repo: "nope" }, ctx)), /No Topo findings/);
+
+    // topo_checks MCP tool (#190)
+    const tools = pack.tools!(ctx);
+    const checksTool = tools.find((t) => t.name === "checks")!;
+    assert.equal(checksTool.readOnly, true);
+    const allRes = await checksTool.run({}, ctx, { run: "r", repo: "quill", cwd: dir });
+    assert.match(allRes.text, /\[quill\] rule owner/);
+    assert.match(allRes.text, /\[quill\] rule architecture-doc/);
+    const cleanRes = await checksTool.run({ repo: "nope" }, ctx, { run: "r", repo: "quill", cwd: dir });
+    assert.equal(cleanRes.text, "All Topo checks clear for nope.");
+
+    // review.context slot + matchOwns (#190, dovre#598)
+    const cleanDir = codeDir({
+      app: `name: App\ndomain: publishing\ntier: active\nowner: '@o'\ndocs:\n  architecture: docs/ARCH.md\n  design: docs/DESIGN.md\n  rules: AGENTS.md\ncomponents:\n  - name: web\n    owns: [apps/web/]\n    rules: apps/web/RULES.md\n  - name: db\n    owns: [packages/db/**]\n    rules: packages/db/RULES.md\n`,
+    });
+    try {
+      assert.equal(matchOwns("apps/web/", "apps/web/src/a.ts"), true);
+      assert.equal(matchOwns("apps/web/", "packages/db/a.ts"), false);
+      assert.equal(matchOwns("packages/db/**", "packages/db/migrations/01.sql"), true);
+      const ctx2 = testContext({ codeDir: cleanDir });
+      const reviewCtx = createTopoPack().slots!(ctx2)["review.context"]!({ repo: "app", files: ["apps/web/page.ts", "README.md"] });
+      assert.deepEqual(reviewCtx, {
+        paths: ["apps/web/RULES.md", "AGENTS.md", "docs/ARCH.md", "docs/DESIGN.md"],
+        notes: ["Tier: active", "Domain: publishing", "Matched components: web"],
+      });
+      assert.equal(createTopoPack().slots!(ctx2)["review.context"]!({ repo: "missing", files: ["a.ts"] }), undefined);
+    } finally {
+      rmSync(cleanDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

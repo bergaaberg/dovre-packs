@@ -1,5 +1,10 @@
 # topo
 
+## 1.4.0 — 2026-12-17
+
+- Adds `architecture-doc`, `rules-doc`, and `boundary` (`TOPO_BOUNDARIES`) rules to `packs/topo/rules.ts` alongside a read-only `topo_checks` MCP tool.
+- Fills Core's `review.context` slot (`PACK_API 2.13`) by matching changed PR files against component `owns` patterns (`matchOwns`) and attaching component `rules` plus `docs.architecture` / `docs.design` / `docs.rules`.
+
 ## 1.3.0 — 2026-12-17
 
 - Replaces the procedural SVG contour map on `/topo` with the `/apps` catalog (grouped/filterable by domain and tier, showing health dot, deployed runs, open PRs, last shipped date, and checks) and `/apps/:id` App Dossier hosting `topo/app-status`, `topo/app-work`, `topo/app-activity`, and `topo/app-checks` slots.

@@ -23,8 +23,8 @@ const entry = (repo: string, text: string): TopoEntry => {
 };
 
 const FIXTURE = [
-  entry("web", "name: Web\ndomain: publishing\ntier: active\nowner: '@o'\nruns:\n  workers: [web]\n  buckets: [web-assets]\nuses: [acme/api, sentry]\nhealth:\n  links: [https://status.web.example/health]\n"),
-  entry("api", "name: API\ndomain: platform\ntier: active\nowner: '@o'\nruns:\n  workers: [api]\n  databases: [api-db]\n  queues: [api-jobs]\nuses: [acme/auth, acme/gone]\n"),
+  entry("web", "name: Web\ndomain: publishing\ntier: active\nowner: '@o'\ndocs:\n  architecture: ARCHITECTURE.md\n  rules: AGENTS.md\nruns:\n  workers: [web]\n  buckets: [web-assets]\nuses: [acme/api, sentry]\nhealth:\n  links: [https://status.web.example/health]\n"),
+  entry("api", "name: API\ndomain: platform\ntier: active\nowner: '@o'\ndocs:\n  architecture: ARCHITECTURE.md\n  rules: AGENTS.md\nruns:\n  workers: [api]\n  databases: [api-db]\n  queues: [api-jobs]\nuses: [acme/auth, acme/gone]\n"),
   entry("auth", "name: Auth\ntier: deprecated\n"),
   entry("docs", "name: Docs\ndomain: publishing\ntier: maintained\nuses: [acme/web]\n"),
   entry("lab", "name: Lab\ntier: scratch\n"),

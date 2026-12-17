@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parsePeak } from "@bergaaberg/peak";
 import yaml from "yaml";
-import { checkRules, createTopoPack, rulesOff, topoModel } from "../index.ts";
+import { checkRules, createTopoPack, parseBoundaries, rulesOff, topoModel } from "../index.ts";
 import { appsPage, dossierPage, ruleLines } from "../view.ts";
 import type { TopoEntry } from "../scan.ts";
 import { HOSTILE as H, assertInert, packApp, testContext } from "dovre/pack-testing.ts";
@@ -28,6 +28,7 @@ test("rulesOff: ids by comma or space, any case; other words are named, not rule
 test("owner: an active repo (the default tier) names an owner; other tiers needn't", () => {
   const fs = checkRules({
     entries: [entry("a", "name: A\n"), entry("b", "name: B\ntier: active\nowner: '@ola'\n"), entry("c", "name: C\ntier: maintained\n"), entry("d", "name: D\ntier: Active\n")],
+    off: rulesOff("architecture-doc rules-doc").off,
   });
   assert.deepEqual(rules(fs), ["a owner", "d owner"]);
   assert.match(fs[0]!.fix, /owner: @user/);
@@ -39,6 +40,7 @@ test("component: with components, every runs entry in every environment names on
       entry("app", "name: App\nowner: '@o'\ncomponents:\n  - { name: web, owns: [web] }\nruns:\n  workers:\n    - { name: app-web, component: web }\n    - app-cron\nenvironments:\n  staging:\n    runs:\n      databases: [app-db-staging]\n"),
       entry("plain", "name: Plain\nowner: '@o'\nruns:\n  workers: [plain]\n"),
     ],
+    off: rulesOff("architecture-doc rules-doc").off,
   });
   assert.deepEqual(rules(fs), ["app component"]);
   assert.match(fs[0]!.why, /2 runs entries name no component: workers app-cron, databases app-db-staging\./);
@@ -87,6 +89,7 @@ test("uses: followed, has a file, not deprecated, what matches; other owners, se
     owners: ["ACME"],
     unread: ["acme/flaky"],
     followedKnown: true,
+    off: rulesOff("architecture-doc rules-doc").off,
   };
   const fs = checkRules(input).filter((f) => f.repo === "user");
   assert.deepEqual(fs.map((f) => f.why), [
@@ -111,7 +114,7 @@ test("TOPO_RULES_OFF: a rule that's off finds nothing", () => {
 
 test("dossierPage & appsPage: rule findings on their repo with why and fix; unknown TOPO_RULES_OFF words; hostile text stays inert", () => {
   const e = entry("toy", `name: Toy\ntier: scratch\nruns:\n  workers: [${JSON.stringify(H)}]\nuses:\n  - { repo: acme/api, what: ${JSON.stringify(H)} }\n`);
-  const api = entry("api", "name: API\nowner: '@o'\n");
+  const api = entry("api", "name: API\nowner: '@o'\ndocs:\n  architecture: ARCHITECTURE.md\n  rules: AGENTS.md\n");
   const findings = checkRules({ entries: [e, api], owners: ["acme"] });
   assert.equal(findings.length, 2);
   assert.equal(findings.find((f) => f.rule === "uses")?.uses, "acme/api");
@@ -179,4 +182,41 @@ test("/apps/:id hosted: rule findings from the forge's files; Bino hears them; S
   const settings = String(pack.settings!(ctx));
   assert.match(settings, /<code>component<\/code> \(off\)/);
   assert.match(settings, /<code>uses<\/code> \(on\)/);
+});
+
+test("architecture-doc and rules-doc: active repos need docs.architecture and a rules doc (docs.rules, AGENTS/CLAUDE doc, or checkout file)", () => {
+  const missing = entry("miss", "name: Miss\nowner: '@o'\ntier: active\n");
+  const hasDocKey = entry("via-doc", "name: ViaDoc\nowner: '@o'\ndocs:\n  architecture: ARCHITECTURE.md\n  guide: CLAUDE.md\n");
+  const hasCheckout = entry("via-fs", "name: ViaFs\nowner: '@o'\ndocs:\n  architecture: docs/ARCH.md\n");
+  const maintained = entry("maint", "name: Maint\ntier: maintained\n");
+
+  const fs = checkRules({
+    entries: [missing, hasDocKey, hasCheckout, maintained],
+    hasRulesFile: (e) => e.repo === "via-fs",
+  });
+  assert.deepEqual(rules(fs), ["miss architecture-doc", "miss rules-doc"]);
+  assert.deepEqual(rules(checkRules({ entries: [missing], off: rulesOff("architecture-doc rules-doc").off })), []);
+});
+
+test("boundary & TOPO_BOUNDARIES: blocks active/maintained -> scratch and configurable domain/tier rules; invalid syntax surfaces quietly", () => {
+  const pub: TopoEntry = { ...entry("web", "name: Web\nowner: '@o'\ndocs:\n  architecture: ARCHITECTURE.md\n  rules: AGENTS.md\nuses: [acme/lab, acme/internal-api]\n"), domain: "publishing" };
+  const internal: TopoEntry = { ...entry("internal-api", "name: Internal\nowner: '@o'\ndocs:\n  architecture: ARCHITECTURE.md\n  rules: AGENTS.md\n"), domain: "internal" };
+  const lab = entry("lab", "name: Lab\ntier: scratch\n");
+
+  const { rules: boundaries, invalid } = parseBoundaries(`publishing -> !internal\ntier:active -> !tier:maintained\nbad-rule; ${H}`);
+  assert.equal(boundaries.length, 2);
+  assert.deepEqual(invalid, ["bad-rule", H]);
+
+  const fs = checkRules({ entries: [pub, internal, lab], boundaries });
+  assert.deepEqual(
+    fs.map((f) => [f.repo, f.rule, f.why]),
+    [
+      ["web", "boundary", "It uses acme/lab, which is scratch."],
+      ["web", "boundary", "It uses acme/internal-api, breaking boundary rule publishing -> !internal."],
+    ],
+  );
+
+  const page = String(appsPage({ entries: [pub, internal, lab], rules: { findings: fs, off: new Set(), unknown: [], invalidBoundaries: invalid } }));
+  assert.match(page, /<code>TOPO_BOUNDARIES<\/code> has invalid rules \(ignored\)/);
+  assertInert("topo invalid boundaries", page);
 });

@@ -4,6 +4,7 @@
  * text for `Pack.orient` and `Pack.lookups`.
  */
 import { KINDS, runsIn } from "@bergaaberg/peak";
+import type { ReviewContextRef } from "dovre/pack.ts";
 import type { Coverage } from "./catalog.ts";
 import { CF_NAMES, type Drift, type Missing } from "./drift.ts";
 import type { Finding } from "./rules.ts";
@@ -104,8 +105,8 @@ export function topoRepoBrief(entry: TopoEntry, findings: Finding[], drift?: Dri
 const missingText = (m: Missing) =>
   `[${m.repo}] missing Cloudflare ${CF_NAMES[m.kind][0]} ${m.worker ? `${m.worker}/` : ""}${m.name} (${m.envs.join(", ")})`;
 
-/** Concise check lines (rule findings, invalid peak.yaml files, Cloudflare drift) for `orient.next` and `topo_checks`. */
-export function topoChecksLines(o: { findings: Finding[]; problems?: TopoProblem[]; drift?: Drift; repo?: string }): string[] {
+/** Concise check lines (rule findings, invalid peak.yaml files, and Cloudflare drift) for `orient.next`, `topo_checks`, and `checks` lookup. */
+export function topoChecksLines(o: { findings: Finding[]; problems?: TopoProblem[]; drift?: Drift; warnings?: { repo: string; full?: string; warnings?: string[] }[]; repo?: string }): string[] {
   const match = (r: TopoRepo) => !o.repo || repoMatches(r, o.repo);
   const out: string[] = [];
   for (const p of o.problems ?? []) {
@@ -117,10 +118,66 @@ export function topoChecksLines(o: { findings: Finding[]; problems?: TopoProblem
   for (const f of o.findings) {
     if (match(f)) out.push(`[${f.full ?? f.repo}] rule ${f.rule}: ${f.why} Fix: ${f.fix}`);
   }
+  for (const w of o.warnings ?? []) {
+    if (match(w) && w.warnings?.length) {
+      for (const msg of w.warnings) out.push(`[${w.full ?? w.repo}] warning: ${msg}`);
+    }
+  }
   if (!o.repo) {
     for (const orph of o.drift?.orphans ?? []) {
       out.push(`[cloudflare] orphan ${CF_NAMES[orph.kind][0]} ${orph.worker ? `${orph.worker}/` : ""}${orph.name} is in no peak.yaml`);
     }
   }
   return out;
+}
+
+/** Matches a repo-relative file path against a component `owns` path or glob pattern. */
+export function matchOwns(pattern: string, filePath: string): boolean {
+  const pat = pattern.trim().replace(/^\.\//, "");
+  const file = filePath.trim().replace(/^\.\//, "");
+  if (!pat || !file) return false;
+  if (!pat.includes("*") && !pat.includes("?")) {
+    if (pat.endsWith("/")) return file.startsWith(pat);
+    return file === pat || file.startsWith(`${pat}/`);
+  }
+  let re = "^";
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i]!;
+    if (ch === "*" && pat[i + 1] === "*") {
+      if (pat[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i += 1;
+      }
+    } else if (ch === "*") re += "[^/]*";
+    else if (ch === "?") re += "[^/]";
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  re += "$";
+  return new RegExp(re).test(file);
+}
+
+/** Returns matched component rules and architecture/design doc paths for PR review prompts (`review.context`). */
+export function topoReviewContext(entry: TopoEntry | undefined, files: string[]): ReviewContextRef | undefined {
+  if (!entry) return undefined;
+  const { peak } = entry;
+  const matched = peak.components.filter((c) => c.owns.some((pat) => files.some((f) => matchOwns(pat, f))));
+  const paths: string[] = [];
+  const push = (p: string | undefined) => {
+    const s = p?.trim();
+    if (s && !paths.includes(s)) paths.push(s);
+  };
+  for (const c of matched) push(c.rules);
+  push(peak.docs.rules);
+  push(peak.docs.architecture);
+  push(peak.docs.design);
+  const dom = domainOf(entry);
+  const notes = [
+    `Tier: ${peak.tier}`,
+    ...(dom ? [`Domain: ${dom}`] : []),
+    ...(matched.length ? [`Matched components: ${matched.map((c) => c.name).join(", ")}`] : []),
+  ];
+  return paths.length || matched.length || dom || peak.tier !== "active" ? { paths, notes } : { paths, notes };
 }
