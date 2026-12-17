@@ -5,8 +5,8 @@
  * Waiting, Next and Inbox: by status. Later: set for a day still to come, even when it's due
  * already (snoozed: put off on purpose, so it waits for that day).
  */
-import { addDays, daysBetween } from "./parse.ts";
-import { isMine, label, shortName, type Task, visibleTo } from "./store.ts";
+import { addDays, daysBetween, type RecordKind } from "./parse.ts";
+import { isMine, label, shortName, type Task, type TaskRelation, visibleTo } from "./store.ts";
 
 export type Bucket = "now" | "next" | "waiting" | "inbox" | "later" | "closed";
 
@@ -40,7 +40,7 @@ export function byUrgency(a: Task, b: Task): number {
   );
 }
 
-export type Filter = { area?: string; /** "" everyone, "mine", or a person. */ who?: string };
+export type Filter = { area?: string; /** "" everyone, "mine", or a person. */ who?: string; kind?: RecordKind; repo?: string };
 
 /** Who's named on the tasks a viewer sees (makers and assignees), so the page can offer each. */
 export function peopleOf(tasks: Task[], viewer: string): string[] {
@@ -59,6 +59,8 @@ export const areasOf = (tasks: Task[]) => [...new Set(tasks.filter(isOpen).map((
 export function filtered(tasks: Task[], viewer: string, f: Filter): Task[] {
   return tasks.filter((t) => {
     if (!visibleTo(t, viewer)) return false;
+    if (f.kind && t.kind !== f.kind) return false;
+    if (f.repo && t.repo.toLowerCase() !== f.repo.toLowerCase() && t.area.toLowerCase() !== f.repo.split("/").pop()?.toLowerCase()) return false;
     if (f.area && t.area !== f.area) return false;
     if (f.who === "mine") return isMine(t, viewer);
     if (f.who) {
@@ -117,11 +119,70 @@ export const nextWeek = (today: string) => {
 /** One line about a task for Bino and the lookups: id, state, area, dates, title. Never the notes. */
 export function lineOf(t: Task, today: string): string {
   const bits: string[] = [t.status];
+  if (t.meta.severity) bits.push(`sev:${t.meta.severity}`);
   if (t.priority !== "normal") bits.push(t.priority);
+  if (t.repo) bits.push(t.repo);
   if (t.area) bits.push(`#${t.area}`);
   if (t.assignee) bits.push(`@${shortName(t.assignee)}`);
   if (t.due) bits.push(`due ${t.due}${overdue(t, today) ? " (overdue)" : ""}`);
   if (t.scheduled) bits.push(`do on ${t.scheduled}`);
+  if (t.reviewOn) bits.push(`review ${t.reviewOn}`);
   if (t.status === "waiting" && t.waitingOn) bits.push(`waiting on ${shortName(t.waitingOn)}`);
-  return `${label(t.id)} [${bits.join(", ")}]: ${t.title}`;
+  return `${label(t.id, t.kind)} [${bits.join(", ")}]: ${t.title}`;
+}
+
+/** Open items blocked by another open item (`src blocks dst` where `src` is still open). */
+export function blockedIds(tasks: Task[], relations: TaskRelation[]): Set<number> {
+  const openSet = new Set(tasks.filter(isOpen).map((t) => t.id));
+  const out = new Set<number>();
+  for (const r of relations) {
+    if (r.rel === "blocks" && openSet.has(r.srcId) && openSet.has(r.dstId)) out.add(r.dstId);
+  }
+  return out;
+}
+
+/** Active ADRs, decisions, and audits whose review date has arrived. */
+export function reviewDue(tasks: Task[], today: string): Task[] {
+  return tasks
+    .filter((t) => (t.kind === "adr" || t.kind === "decision" || t.kind === "audit") && t.status !== "dropped" && !!t.reviewOn && t.reviewOn <= today)
+    .sort((a, b) => (a.reviewOn ?? "").localeCompare(b.reviewOn ?? "") || a.id - b.id);
+}
+
+/** Initiatives (`pm`) paired with child counts across visible tasks. */
+export function initiativesOf(tasks: Task[], blocked = new Set<number>()): { item: Task; total: number; done: number; doing: number; blocked: number }[] {
+  const byParent = new Map<number, Task[]>();
+  for (const t of tasks) {
+    if (t.parent != null) byParent.set(t.parent, [...(byParent.get(t.parent) ?? []), t]);
+  }
+  return tasks
+    .filter((t) => t.kind === "pm")
+    .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)) || byUrgency(a, b))
+    .map((item) => {
+      const kids = byParent.get(item.id) ?? [];
+      return {
+        item,
+        total: kids.length,
+        done: kids.filter((k) => k.status === "done").length,
+        doing: kids.filter((k) => k.status === "doing").length,
+        blocked: kids.filter((k) => blocked.has(k.id)).length,
+      };
+    });
+}
+
+/** ADRs and business decisions grouped by open/proposed vs settled/closed. */
+export function decisionsOf(tasks: Task[], today: string): { open: Task[]; settled: Task[]; due: Task[] } {
+  const all = tasks.filter((t) => t.kind === "adr" || t.kind === "decision");
+  const open = all.filter((t) => t.status === "inbox" || t.status === "next" || t.status === "doing" || t.status === "waiting").sort(byUrgency);
+  const settled = all.filter((t) => t.status === "done" || t.status === "dropped").sort((a, b) => b.updatedAt - a.updatedAt);
+  const due = all.filter((t) => t.status !== "dropped" && !!t.reviewOn && t.reviewOn <= today).sort((a, b) => (a.reviewOn ?? "").localeCompare(b.reviewOn ?? ""));
+  return { open, settled, due };
+}
+
+/** Audit findings grouped by open vs verified/closed. */
+export function auditsOf(tasks: Task[], today: string): { open: Task[]; closed: Task[]; due: Task[] } {
+  const all = tasks.filter((t) => t.kind === "audit");
+  const open = all.filter(isOpen).sort(byUrgency);
+  const closed = all.filter((t) => !isOpen(t)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const due = all.filter((t) => t.status !== "dropped" && !!t.reviewOn && t.reviewOn <= today).sort((a, b) => (a.reviewOn ?? "").localeCompare(b.reviewOn ?? ""));
+  return { open, closed, due };
 }

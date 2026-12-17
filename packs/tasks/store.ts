@@ -9,20 +9,49 @@
  * Dovre is). A private task is seen only by whoever made it.
  */
 import type { D1, D1Value, ListItem, ListState } from "dovre/pack.ts";
-import { clean, isPriority, isStatus, MAX_TITLE, type Priority, type Status } from "./parse.ts";
+import { clean, isKind, isPriority, isStatus, KIND_PREFIX, MAX_TITLE, type Priority, type RecordKind, type Status } from "./parse.ts";
 
 export type LinkKind = "issue" | "url" | "signal" | "page";
 export type TaskLink = { kind: LinkKind; ref: string; label?: string };
 
+export const RELATIONS = ["blocks", "governs", "supersedes", "remediates"] as const;
+export type RelationKind = (typeof RELATIONS)[number];
+export const isRelation = (s: unknown): s is RelationKind => typeof s === "string" && (RELATIONS as readonly string[]).includes(s);
+export type TaskRelation = { srcId: number; dstId: number; rel: RelationKind; createdAt: number };
+
+export const META_KEYS = ["acceptance", "severity", "repro", "component", "goal", "window", "context", "decision", "consequences", "options", "rationale", "decider", "scope", "evidence", "state"] as const;
+export type MetaKey = (typeof META_KEYS)[number];
+export type TaskMeta = Partial<Record<MetaKey, string>>;
+
+export type TaskRun = {
+  taskId: number;
+  repo: string;
+  issueNumber: number | null;
+  checkout: string;
+  worktree: string;
+  branch: string;
+  machine: string;
+  agent: string;
+  session: string;
+  pane: string;
+  publishKey: string | null;
+  claimedBy: string;
+  claimedAt: number | null;
+  updatedAt: number;
+};
+
 export type Task = {
   id: number;
+  kind: RecordKind;
   title: string;
   notes: string;
   status: Status;
   priority: Priority;
   area: string;
+  repo: string;
   due: string | null;
   scheduled: string | null;
+  reviewOn: string | null;
   waitingOn: string;
   createdBy: string;
   assignee: string;
@@ -31,6 +60,7 @@ export type Task = {
   assignedBy: string;
   private: boolean;
   links: TaskLink[];
+  meta: TaskMeta;
   /** The task it's a step of (one level). */
   parent: number | null;
   position: number;
@@ -60,14 +90,22 @@ export const MIGRATIONS = [
   `CREATE INDEX IF NOT EXISTS tasks_activity_task ON tasks_activity (task_id, at)`,
   `ALTER TABLE tasks_items ADD COLUMN assigned_at INTEGER`,
   `ALTER TABLE tasks_items ADD COLUMN assigned_by TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE tasks_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'task'`,
+  `ALTER TABLE tasks_items ADD COLUMN repo TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE tasks_items ADD COLUMN review_on TEXT`,
+  `ALTER TABLE tasks_items ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'`,
+  `CREATE INDEX IF NOT EXISTS tasks_items_kind ON tasks_items (kind, status)`,
+  `CREATE TABLE IF NOT EXISTS tasks_relations (src_id INTEGER NOT NULL, dst_id INTEGER NOT NULL, rel TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (src_id, dst_id, rel))`,
+  `CREATE INDEX IF NOT EXISTS tasks_relations_dst ON tasks_relations (dst_id, rel)`,
+  `CREATE TABLE IF NOT EXISTS tasks_runs (task_id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', issue_number INTEGER, checkout TEXT NOT NULL DEFAULT '', worktree TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', machine TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', pane TEXT NOT NULL DEFAULT '', publish_key TEXT, claimed_by TEXT NOT NULL DEFAULT '', claimed_at INTEGER, updated_at INTEGER NOT NULL)`,
 ];
 
-// ── Ids: T-42 ──
+// ── Ids: T-42, BUG-42, PM-42, ADR-42, DEC-42, AUD-42 ──
 
-export const label = (id: number) => `T-${id}`;
-/** "T-42", "t42", "42", "#42" → 42; anything else undefined. */
+export const label = (id: number, kind: RecordKind = "task") => `${KIND_PREFIX[kind]}-${id}`;
+/** "T-42", "BUG-42", "PM-42", "ADR-42", "DEC-42", "AUD-42", "t42", "42", "#42" → 42; anything else undefined. */
 export function idOf(s: unknown): number | undefined {
-  const m = /^\s*(?:t-?|#)?(\d{1,9})\s*$/i.exec(String(s ?? ""));
+  const m = /^\s*(?:(?:t|bug|pm|adr|dec|aud)-?|#)?(\d{1,9})\s*$/i.exec(String(s ?? ""));
   const n = m ? Number(m[1]) : NaN;
   return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
@@ -133,21 +171,45 @@ function linksFrom(json: string): TaskLink[] {
 
 // ── Rows ──
 
+export function cleanMeta(raw: unknown): TaskMeta {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const out: TaskMeta = {};
+  for (const k of META_KEYS) {
+    if (typeof obj[k] !== "string") continue;
+    const v = obj[k]!.replace(/\r\n?/g, "\n").trim().slice(0, 2000);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+function metaFrom(json: string): TaskMeta {
+  try {
+    return cleanMeta(JSON.parse(json));
+  } catch {
+    return {};
+  }
+}
+
 type Row = {
-  id: number; title: string; notes: string; status: string; priority: string; area: string; due: string | null; scheduled: string | null;
-  waiting_on: string; created_by: string; assignee: string; assigned_at?: number | null; assigned_by?: string | null; private: number; links: string; parent_id: number | null; position: number;
+  id: number; kind?: string; title: string; notes: string; status: string; priority: string; area: string; repo?: string;
+  due: string | null; scheduled: string | null; review_on?: string | null;
+  waiting_on: string; created_by: string; assignee: string; assigned_at?: number | null; assigned_by?: string | null; private: number; links: string; meta?: string; parent_id: number | null; position: number;
   created_at: number; updated_at: number; status_at: number; done_at: number | null;
 };
 
 const taskOf = (r: Row): Task => ({
   id: Number(r.id),
+  kind: isKind(r.kind) ? r.kind : "task",
   title: r.title,
   notes: r.notes ?? "",
   status: isStatus(r.status) ? r.status : "inbox",
   priority: isPriority(r.priority) ? r.priority : "normal",
   area: r.area ?? "",
+  repo: r.repo ?? "",
   due: r.due || null,
   scheduled: r.scheduled || null,
+  reviewOn: r.review_on || null,
   waitingOn: r.waiting_on ?? "",
   createdBy: r.created_by ?? "",
   assignee: r.assignee ?? "",
@@ -155,6 +217,7 @@ const taskOf = (r: Row): Task => ({
   assignedBy: r.assigned_by ?? "",
   private: !!r.private,
   links: linksFrom(r.links ?? "[]"),
+  meta: metaFrom(r.meta ?? "{}"),
   parent: r.parent_id == null ? null : Number(r.parent_id),
   position: Number(r.position) || 0,
   createdAt: Number(r.created_at),
@@ -198,48 +261,61 @@ export async function activityOf(db: D1, id: number, limit = 100): Promise<Activ
 // ── Writes ──
 
 export type NewTask = {
+  kind?: RecordKind;
   title: string;
   notes?: string;
   status?: Status;
   priority?: Priority;
   area?: string;
+  repo?: string;
   due?: string | null;
   scheduled?: string | null;
+  reviewOn?: string | null;
   waitingOn?: string;
   assignee?: string;
   private?: boolean;
   links?: TaskLink[];
+  meta?: TaskMeta;
   /** The task it's a step of: one level, so a step's own steps go under its parent. */
   parent?: number | null;
 };
 
 const areaOf = (s: unknown) => clean(s, 40).toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_-]/gu, "");
+const repoOf = (s: unknown) => {
+  const c = clean(s, 140).toLowerCase();
+  return /^[\w.-]+(?:\/[\w.-]+)?$/.test(c) && !c.includes("..") ? c : "";
+};
 const personOf = (s: unknown) => clean(s, 120).replace(/^@/, "");
 
 export async function createTask(db: D1, t: NewTask, who: string, now: number): Promise<Task> {
   const title = clean(t.title, MAX_TITLE);
   if (!title) throw new Error("A task needs a title.");
+  const kind = isKind(t.kind) ? t.kind : "task";
   const status = t.status ?? "inbox";
   const done = status === "done" || status === "dropped" ? now : null;
   const top = await db.prepare("SELECT MAX(position) AS p FROM tasks_items").first<{ p: number | null }>();
   const parent = t.parent ? await db.prepare("SELECT id, parent_id FROM tasks_items WHERE id = ?").bind(t.parent).first<{ id: number; parent_id: number | null }>() : null;
   const r = await db
     .prepare(
-      "INSERT INTO tasks_items (title, notes, status, priority, area, due, scheduled, waiting_on, created_by, assignee, private, links, position, parent_id, created_at, updated_at, status_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+      "INSERT INTO tasks_items (kind, title, notes, status, priority, area, repo, due, scheduled, review_on, waiting_on, created_by, assignee, private, links, meta, position, parent_id, created_at, updated_at, status_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(
+      kind,
       title,
       String(t.notes ?? "").slice(0, MAX_NOTES),
       status,
       t.priority ?? "normal",
       areaOf(t.area),
+      repoOf(t.repo),
       t.due ?? null,
       t.scheduled ?? null,
+      t.reviewOn ?? null,
       clean(t.waitingOn, 120),
       who,
       personOf(t.assignee),
       t.private ? 1 : 0,
       JSON.stringify((t.links ?? []).slice(0, MAX_LINKS)),
+      JSON.stringify(cleanMeta(t.meta)),
       (Number(top?.p) || 0) + 1,
       parent ? Number(parent.parent_id ?? parent.id) : null,
       now,
@@ -254,24 +330,30 @@ export async function createTask(db: D1, t: NewTask, who: string, now: number): 
   return (await getTask(db, id))!;
 }
 
-/** What may change on a task, each optional; null clears a date. */
+/** What may change on a task, each optional; null clears a date or parent. */
 export type Patch = Partial<{
+  kind: RecordKind;
   title: string;
   notes: string;
   status: Status;
   priority: Priority;
   area: string;
+  repo: string;
   due: string | null;
   scheduled: string | null;
+  reviewOn: string | null;
   waitingOn: string;
   assignee: string;
   private: boolean;
   links: TaskLink[];
+  meta: TaskMeta;
+  parent: number | null;
 }>;
 
 const COLUMN: Record<keyof Patch, string> = {
-  title: "title", notes: "notes", status: "status", priority: "priority", area: "area", due: "due", scheduled: "scheduled",
-  waitingOn: "waiting_on", assignee: "assignee", private: "private", links: "links",
+  kind: "kind", title: "title", notes: "notes", status: "status", priority: "priority", area: "area", repo: "repo",
+  due: "due", scheduled: "scheduled", reviewOn: "review_on", waitingOn: "waiting_on", assignee: "assignee",
+  private: "private", links: "links", meta: "meta", parent: "parent_id",
 };
 
 /** The patch, cleaned, keeping only what differs from the task as it is. */
@@ -282,6 +364,7 @@ export function changesOf(t: Task, p: Patch): Patch {
     const was = t[k as keyof Task];
     if (JSON.stringify(was) !== JSON.stringify(v)) out[k] = v;
   };
+  if (p.kind !== undefined && isKind(p.kind)) put("kind", p.kind);
   if (p.title !== undefined) {
     const title = clean(p.title, MAX_TITLE);
     if (title) put("title", title);
@@ -290,12 +373,16 @@ export function changesOf(t: Task, p: Patch): Patch {
   if (p.status !== undefined && isStatus(p.status)) put("status", p.status);
   if (p.priority !== undefined && isPriority(p.priority)) put("priority", p.priority);
   if (p.area !== undefined) put("area", areaOf(p.area));
+  if (p.repo !== undefined) put("repo", repoOf(p.repo));
   if (p.due !== undefined) put("due", p.due);
   if (p.scheduled !== undefined) put("scheduled", p.scheduled);
+  if (p.reviewOn !== undefined) put("reviewOn", p.reviewOn);
   if (p.waitingOn !== undefined) put("waitingOn", clean(p.waitingOn, 120));
   if (p.assignee !== undefined) put("assignee", personOf(p.assignee));
   if (p.private !== undefined) put("private", !!p.private);
   if (p.links !== undefined) put("links", p.links.slice(0, MAX_LINKS));
+  if (p.meta !== undefined) put("meta", cleanMeta(p.meta));
+  if (p.parent !== undefined && p.parent !== t.id) put("parent", p.parent);
   return out;
 }
 
@@ -305,12 +392,13 @@ export function describe(t: Task, c: Patch): string[] {
   for (const k of Object.keys(c) as (keyof Patch)[]) {
     if (k === "notes") out.push("edited the notes");
     else if (k === "links") out.push("changed the links");
+    else if (k === "meta") out.push("updated details");
     else if (k === "private") out.push(c.private ? "made it private" : "shared it");
     else if (k === "title") out.push(`renamed it`);
     else {
       const was = t[k as keyof Task];
       const now = c[k];
-      const name = k === "waitingOn" ? "waiting on" : k === "scheduled" ? "do on" : k;
+      const name = k === "waitingOn" ? "waiting on" : k === "scheduled" ? "do on" : k === "reviewOn" ? "review on" : k;
       out.push(`${name} ${was || "–"} → ${now || "–"}`);
     }
   }
@@ -330,7 +418,7 @@ export async function updateTask(db: D1, t: Task, p: Patch, who: string, now: nu
   for (const k of keys) {
     sets.push(`${COLUMN[k]} = ?`);
     const v = c[k];
-    binds.push(k === "links" ? JSON.stringify(v) : k === "private" ? (v ? 1 : 0) : ((v ?? null) as D1Value));
+    binds.push(k === "links" || k === "meta" ? JSON.stringify(v) : k === "private" ? (v ? 1 : 0) : ((v ?? null) as D1Value));
   }
   if (c.status) {
     sets.push("status_at = ?", "done_at = ?");
@@ -402,4 +490,180 @@ export async function addComment(db: D1, t: Task, who: string, text: string, now
   if (!body) throw new Error("A comment needs some text.");
   await addActivity(db, t.id, who, "comment", "", body, now);
   await db.prepare("UPDATE tasks_items SET updated_at = ? WHERE id = ?").bind(now, t.id).run();
+}
+
+// ── Relations (blockers, governance, superseding, remediation) ──
+
+type RelRow = { src_id: number; dst_id: number; rel: string; created_at: number };
+const relOf = (r: RelRow): TaskRelation => ({
+  srcId: Number(r.src_id),
+  dstId: Number(r.dst_id),
+  rel: isRelation(r.rel) ? r.rel : "blocks",
+  createdAt: Number(r.created_at),
+});
+
+export async function allRelations(db: D1): Promise<TaskRelation[]> {
+  const { results } = await db.prepare("SELECT src_id, dst_id, rel, created_at FROM tasks_relations ORDER BY created_at, src_id, dst_id").all<RelRow>();
+  return results.map(relOf);
+}
+
+export async function relationsFor(db: D1, id: number): Promise<{ outgoing: TaskRelation[]; incoming: TaskRelation[] }> {
+  const [outRes, inRes] = await Promise.all([
+    db.prepare("SELECT src_id, dst_id, rel, created_at FROM tasks_relations WHERE src_id = ? ORDER BY created_at").bind(id).all<RelRow>(),
+    db.prepare("SELECT src_id, dst_id, rel, created_at FROM tasks_relations WHERE dst_id = ? ORDER BY created_at").bind(id).all<RelRow>(),
+  ]);
+  return { outgoing: outRes.results.map(relOf), incoming: inRes.results.map(relOf) };
+}
+
+export async function addRelation(db: D1, srcId: number, dstId: number, rel: RelationKind, who: string, now: number): Promise<boolean> {
+  if (srcId === dstId || !isRelation(rel)) return false;
+  const r = await db.prepare("INSERT OR IGNORE INTO tasks_relations (src_id, dst_id, rel, created_at) VALUES (?, ?, ?, ?)").bind(srcId, dstId, rel, now).run();
+  if (r.meta.changes > 0) {
+    await addActivity(db, srcId, who, "linked", `${rel} #${dstId}`, null, now);
+    return true;
+  }
+  return false;
+}
+
+export async function removeRelation(db: D1, srcId: number, dstId: number, rel: RelationKind, who: string, now: number): Promise<boolean> {
+  const r = await db.prepare("DELETE FROM tasks_relations WHERE src_id = ? AND dst_id = ? AND rel = ?").bind(srcId, dstId, rel).run();
+  if (r.meta.changes > 0) {
+    await addActivity(db, srcId, who, "unlinked", `${rel} #${dstId}`, null, now);
+    return true;
+  }
+  return false;
+}
+
+export async function childrenOf(db: D1, parentId: number): Promise<Task[]> {
+  const { results } = await db.prepare("SELECT * FROM tasks_items WHERE parent_id = ? ORDER BY position, id").bind(parentId).all<Row>();
+  return results.map(taskOf);
+}
+
+// ── Execution / Rex runs & Hurven migration ──
+
+type RunRow = {
+  task_id: number; repo: string; issue_number: number | null; checkout: string; worktree: string; branch: string;
+  machine: string; agent: string; session: string; pane: string; publish_key: string | null;
+  claimed_by: string; claimed_at: number | null; updated_at: number;
+};
+
+const runRowOf = (r: RunRow): TaskRun => ({
+  taskId: Number(r.task_id),
+  repo: r.repo ?? "",
+  issueNumber: r.issue_number == null ? null : Number(r.issue_number),
+  checkout: r.checkout ?? "",
+  worktree: r.worktree ?? "",
+  branch: r.branch ?? "",
+  machine: r.machine ?? "",
+  agent: r.agent ?? "",
+  session: r.session ?? "",
+  pane: r.pane ?? "",
+  publishKey: r.publish_key ?? null,
+  claimedBy: r.claimed_by ?? "",
+  claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
+  updatedAt: Number(r.updated_at),
+});
+
+export async function runOf(db: D1, taskId: number): Promise<TaskRun | undefined> {
+  const r = await db.prepare("SELECT * FROM tasks_runs WHERE task_id = ?").bind(taskId).first<RunRow>();
+  return r ? runRowOf(r) : undefined;
+}
+
+export async function upsertRun(db: D1, taskId: number, patch: Partial<Omit<TaskRun, "taskId" | "updatedAt">>, now: number): Promise<TaskRun> {
+  const cur = await runOf(db, taskId);
+  const next: TaskRun = {
+    taskId,
+    repo: patch.repo !== undefined ? repoOf(patch.repo) : (cur?.repo ?? ""),
+    issueNumber: patch.issueNumber !== undefined ? patch.issueNumber : (cur?.issueNumber ?? null),
+    checkout: patch.checkout !== undefined ? clean(patch.checkout, 140) : (cur?.checkout ?? ""),
+    worktree: patch.worktree !== undefined ? clean(patch.worktree, 300) : (cur?.worktree ?? ""),
+    branch: patch.branch !== undefined ? clean(patch.branch, 160) : (cur?.branch ?? ""),
+    machine: patch.machine !== undefined ? clean(patch.machine, 120) : (cur?.machine ?? ""),
+    agent: patch.agent !== undefined ? clean(patch.agent, 60) : (cur?.agent ?? ""),
+    session: patch.session !== undefined ? clean(patch.session, 160) : (cur?.session ?? ""),
+    pane: patch.pane !== undefined ? clean(patch.pane, 120) : (cur?.pane ?? ""),
+    publishKey: patch.publishKey !== undefined ? patch.publishKey : (cur?.publishKey ?? null),
+    claimedBy: patch.claimedBy !== undefined ? clean(patch.claimedBy, 80) : (cur?.claimedBy ?? ""),
+    claimedAt: patch.claimedAt !== undefined ? patch.claimedAt : (cur?.claimedAt ?? null),
+    updatedAt: now,
+  };
+  await db
+    .prepare(
+      `INSERT INTO tasks_runs (task_id, repo, issue_number, checkout, worktree, branch, machine, agent, session, pane, publish_key, claimed_by, claimed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET
+         repo = excluded.repo, issue_number = excluded.issue_number, checkout = excluded.checkout,
+         worktree = excluded.worktree, branch = excluded.branch, machine = excluded.machine,
+         agent = excluded.agent, session = excluded.session, pane = excluded.pane,
+         publish_key = excluded.publish_key, claimed_by = excluded.claimed_by, claimed_at = excluded.claimed_at,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(next.taskId, next.repo, next.issueNumber, next.checkout, next.worktree, next.branch, next.machine, next.agent, next.session, next.pane, next.publishKey, next.claimedBy, next.claimedAt, next.updatedAt)
+    .run();
+  return next;
+}
+
+type HurvenRow = {
+  id: number; title: string; notes: string; status: string; priority: string;
+  repo: string | null; number: number | null; checkout: string | null; worktree: string | null; branch: string | null;
+  machine: string | null; agent: string | null; session: string | null; pane: string | null; updated_at: number;
+};
+
+const HURVEN_STATUS: Record<string, Status> = { inbox: "inbox", ready: "next", working: "doing", review: "waiting", parked: "inbox", done: "done" };
+
+async function hasHurvenTable(db: D1): Promise<boolean> {
+  const r = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hurven_tasks'").first<{ name: string }>().catch(() => null);
+  return !!r;
+}
+
+export async function hurvenPendingCount(db: D1): Promise<number> {
+  if (!(await hasHurvenTable(db))) return 0;
+  const { results: src } = await db.prepare("SELECT source FROM tasks_items WHERE source LIKE 'hurven:%'").all<{ source: string }>();
+  const had = new Set(src.map((r) => r.source));
+  const { results } = await db.prepare("SELECT id FROM hurven_tasks").all<{ id: number }>();
+  return results.filter((r) => !had.has(`hurven:${r.id}`)).length;
+}
+
+/** One-time idempotent import of rows from `hurven_tasks` (using `source = 'hurven:<id>'`). */
+export async function importHurven(db: D1, who: string, now: number): Promise<Task[]> {
+  if (!(await hasHurvenTable(db))) return [];
+  const { results: src } = await db.prepare("SELECT source FROM tasks_items WHERE source LIKE 'hurven:%'").all<{ source: string }>();
+  const had = new Set(src.map((r) => r.source));
+  const { results } = await db.prepare("SELECT * FROM hurven_tasks ORDER BY id").all<HurvenRow>();
+  const made: Task[] = [];
+  for (const h of results) {
+    const source = `hurven:${h.id}`;
+    if (had.has(source)) continue;
+    const title = clean(h.title, MAX_TITLE);
+    if (!title) continue;
+    const status = HURVEN_STATUS[h.status] ?? "inbox";
+    const priority = isPriority(h.priority) ? h.priority : "normal";
+    const repo = repoOf(h.repo ?? "");
+    const links: TaskLink[] = repo && h.number ? [{ kind: "issue", ref: `${repo}#${h.number}`, label: `Issue #${h.number}` }] : [];
+    const createdAt = Number(h.updated_at) || now;
+    const res = await db
+      .prepare(
+        "INSERT OR IGNORE INTO tasks_items (kind, title, notes, status, priority, area, repo, due, scheduled, review_on, waiting_on, created_by, assignee, private, links, meta, position, parent_id, source, created_at, updated_at, status_at, done_at) VALUES ('task', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, '', 0, ?, '{}', ?, NULL, ?, ?, ?, ?, ?) RETURNING id",
+      )
+      .bind(title, String(h.notes ?? "").slice(0, MAX_NOTES), status, priority, repo ? repo.split("/").pop()! : "", repo, who, JSON.stringify(links), made.length + 1, source, createdAt, createdAt, createdAt, status === "done" ? createdAt : null)
+      .first<{ id: number }>();
+    if (!res) continue;
+    const id = Number(res.id);
+    if (repo || h.number || h.checkout || h.worktree || h.branch || h.pane || h.session) {
+      await upsertRun(db, id, {
+        repo,
+        issueNumber: h.number ?? null,
+        checkout: h.checkout ?? "",
+        worktree: h.worktree ?? "",
+        branch: h.branch ?? "",
+        machine: h.machine ?? "",
+        agent: h.agent ?? "",
+        session: h.session ?? "",
+        pane: h.pane ?? "",
+      }, now);
+    }
+    await addActivity(db, id, who, "created", `from Hurven (#${h.id})`, null, now);
+    made.push((await getTask(db, id))!);
+  }
+  return made;
 }
