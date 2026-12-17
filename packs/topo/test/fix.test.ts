@@ -145,44 +145,45 @@ const cloudOf = (have: CloudRead["have"]): CloudInventory => {
   return { configured: () => true, peek: () => read, load: async () => read } as unknown as CloudInventory;
 };
 
-test("/topo: a Confirm of kind topo.peak-pr on the cards (one click by default, dovre#104), a POST opens the PR, and the card says how it went", async () => {
+test("/apps & /apps/pr: a Confirm of kind topo.peak-pr on the Dossier and cards, a POST opens the PR, and the page says how it went", async () => {
   const asked: Proposal[] = [];
   const text = "name: Quill\nruns:\n  workers: [quill-web, quill-api]\n";
   const pack = createTopoPack({ cloud: cloudOf({ workers: ["quill-web", "quill-cron"] }) });
   assert.deepEqual(pack.writes, [{ kind: "peak-pr", label: "Open a PR fixing a repo's peak.yaml" }]);
   const { get, post, db } = packApp([pack], { hosted: true, forge: appForge({ "ACME/quill:peak.yaml": text, "ACME/bare:README.md": "x" }, asked) });
-  const missing = await (await get("/topo?at=acme%2Fquill")).text();
+  const missing = await (await get("/apps/quill")).text();
   assert.match(missing, /<button type="submit">PR: take it out<\/button>/);
   assert.match(missing, /name="what" value="drop">.*name="name" value="quill-api"/s);
-  const orphan = await (await get("/topo?at=cf%3Aworkers%3Aquill-cron")).text();
+  const orphan = await (await get("/apps?at=cf%3Aworkers%3Aquill-cron")).text();
   assert.match(orphan, /<button type="submit">PR: claim it in quill<\/button>/);
-  const bare = await (await get("/topo?at=acme%2Fbare")).text();
+  const bare = await (await get("/apps?at=acme%2Fbare")).text();
   assert.match(bare, /Or open a PR with a first one/);
   assert.match(bare, /name="owner" value="@[\w-]+"/);
 
-  const r = await post("/topo/pr", { what: "claim", repo: "ACME/quill", kind: "workers", name: "quill-cron" });
+  const r = await post("/apps/pr", { what: "claim", repo: "ACME/quill", kind: "workers", name: "quill-cron" });
   assert.equal(r.status, 303);
-  assert.equal(r.headers.get("location"), "/topo?at=acme%2Fquill");
+  assert.equal(r.headers.get("location"), "/apps/quill");
   assert.match(asked[0]!.files[0]!.text, /\[quill-web, quill-api, quill-cron\]/);
-  const after = await (await get("/topo?at=acme%2Fquill")).text();
+  const after = await (await get("/apps/quill")).text();
   assert.match(after, /Opened #7\. <a [^>]*href="https:\/\/github\.com\/ACME\/quill\/pull\/7"/);
-  assert.doesNotMatch(await (await get("/topo?at=acme%2Fquill")).text(), /Opened #7/, "said once");
+  assert.doesNotMatch(await (await get("/apps/quill")).text(), /Opened #7/, "said once");
   assert.deepEqual(db.raw.prepare("SELECT kind, target, ok, detail FROM actions").all().map((l) => ({ ...l })), [{ kind: "topo.peak-pr", target: "ACME/quill:peak.yaml", ok: 1, detail: "#7" }]);
 
-  assert.equal((await post("/topo/pr", { what: "claim" }, { origin: "https://evil.example" })).status, 403, "another site can't post it");
+  assert.equal((await post("/apps/pr", { what: "claim" }, { origin: "https://evil.example" })).status, 403, "another site can't post it");
   assert.equal(asked.length, 1);
 });
 
-test("/topo: no PR buttons where the forge can't open them; hostile names stay inert", async () => {
+test("/apps/:id: no PR buttons where the forge can't open them; hostile names stay inert", async () => {
   const plain = packApp([createTopoPack({ cloud: cloudOf({ workers: ["quill-web"] }) })], { hosted: true, forge: appForge({ "ACME/quill:peak.yaml": "name: Quill\nruns:\n  workers: [quill-web, quill-api]\n" }, [], { propose: false }) });
-  assert.doesNotMatch(await (await plain.get("/topo?at=acme%2Fquill")).text(), /PR: take it out/);
+  assert.doesNotMatch(await (await plain.get("/apps/quill")).text(), /PR: take it out/);
 
   const hostile = `name: Quill\nruns:\n  workers: ['quill-${H.replace(/'/g, "''")}']\n`;
   const { get, post } = packApp([createTopoPack({ cloud: cloudOf({ workers: [`quill-${H}x`] }) })], { hosted: true, forge: appForge({ "ACME/quill:peak.yaml": hostile }) });
-  const page = await (await get("/topo?at=acme%2Fquill")).text();
-  assertInert("topo card", page);
+  const page = await (await get("/apps/quill")).text();
+  assertInert("dossier card", page);
   assert.match(page, /&lt;script&gt;x/, "the name is on the page, escaped");
   const r = await post("/topo/pr", { what: "drop", repo: "ACME/quill", kind: "workers", name: `quill-${H}` });
   assert.equal(r.status, 303);
-  assertInert("topo card after a PR", await (await get("/topo?at=acme%2Fquill")).text());
+  assert.equal(r.headers.get("location"), "/apps/quill", "legacy /topo/pr POST redirects to Dossier");
+  assertInert("dossier card after a PR", await (await get("/apps/quill")).text());
 });

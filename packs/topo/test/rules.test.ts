@@ -6,8 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parsePeak } from "@bergaaberg/peak";
 import yaml from "yaml";
-import { checkRules, createTopoPack, rulesOff } from "../index.ts";
-import { ruleLines, topoPage } from "../view.ts";
+import { checkRules, createTopoPack, rulesOff, topoModel } from "../index.ts";
+import { appsPage, dossierPage, ruleLines } from "../view.ts";
 import type { TopoEntry } from "../scan.ts";
 import { HOSTILE as H, assertInert, packApp, testContext } from "dovre/pack-testing.ts";
 
@@ -109,25 +109,36 @@ test("TOPO_RULES_OFF: a rule that's off finds nothing", () => {
   assert.deepEqual(rules(checkRules({ entries: [e], off: rulesOff("component scratch-runs-nothing").off })), []);
 });
 
-test("topoPage: rule findings on their repo with why and fix, the used repo's path in warn; the setting's unknown words; hostile text stays inert", () => {
+test("dossierPage & appsPage: rule findings on their repo with why and fix; unknown TOPO_RULES_OFF words; hostile text stays inert", () => {
   const e = entry("toy", `name: Toy\ntier: scratch\nruns:\n  workers: [${JSON.stringify(H)}]\nuses:\n  - { repo: acme/api, what: ${JSON.stringify(H)} }\n`);
   const api = entry("api", "name: API\nowner: '@o'\n");
   const findings = checkRules({ entries: [e, api], owners: ["acme"] });
   assert.equal(findings.length, 2);
   assert.equal(findings.find((f) => f.rule === "uses")?.uses, "acme/api");
-  const out = String(topoPage({ entries: [e, api], hosted: true, rules: { findings, off: new Set(["owner"]), unknown: [H] } }));
-  assert.match(out, /<a class="topo-place on" href="\/topo\?at=acme%2Ftoy"/, "the place with findings is picked");
-  assert.match(out, /<text class="topo-bt"[^>]*>2<\/text>/);
-  assert.match(out, /2 to look at/);
-  assert.match(out, /<span class="topo-sev warn">rule: scratch-runs-nothing<\/span> It&#39;s scratch/);
-  assert.match(out, /<span class="topo-sev warn">rule: uses<\/span> It uses/);
-  assert.match(out, /<path class="topo-tr warn" d="M[^"]+"/, "the path to the used repo is drawn in warn");
-  assert.match(out, /<a class="topo-pchip warn" href="\/topo\?at=acme%2Fapi">api<\/a>/);
-  assert.match(out, /names something that isn&#39;t a rule/);
-  assert.match(out, /href="\/agents\/new\?repo=toy&amp;prompt=Topo%20found[^"]*"[^>]*>Fix with an agent/, "an agent session fixes them");
-  assertInert("topo rules", out);
-  const clear = String(topoPage({ entries: [api], rules: { findings: [], off: new Set(), unknown: [] } }));
-  assert.doesNotMatch(clear, /topo-badge|rule:/);
+  const cat = String(appsPage({ entries: [e, api], hosted: true, rules: { findings, off: new Set(["owner"]), unknown: [H] } }));
+  assert.match(cat, /2 to look at/);
+  assert.match(cat, /names something that isn&#39;t a rule/);
+  assertInert("apps rules", cat);
+
+  const model = topoModel({ entries: [e, api], findings });
+  const toyPlace = model.places.find((p) => p.entry.repo === "toy")!;
+  const dossier = String(dossierPage({
+    entry: e,
+    place: toyPlace,
+    model,
+    hosted: true,
+    slots: { status: [], work: [], activity: [], checks: [] },
+    rules: { findings, off: new Set(["owner"]), unknown: [H] },
+  }));
+  assert.match(dossier, /<span class="topo-sev warn">rule: scratch-runs-nothing<\/span> It&#39;s scratch/);
+  assert.match(dossier, /<span class="topo-sev warn">rule: uses<\/span> It uses/);
+  assert.match(dossier, /<a class="topo-pchip warn" href="\/apps\/api">api<\/a>/);
+  assert.match(dossier, /href="\/agents\/new\?repo=toy&amp;prompt=Topo%20found[^"]*"[^>]*>Fix with an agent/, "an agent session fixes them");
+  assertInert("dossier rules", dossier);
+
+  const apiPlace = model.places.find((p) => p.entry.repo === "api")!;
+  const clear = String(dossierPage({ entry: api, place: apiPlace, model: topoModel({ entries: [api] }), hosted: false, slots: { status: [], work: [], activity: [], checks: [] } }));
+  assert.doesNotMatch(clear, /rule:/);
   assert.match(clear, /topo-sev ok">clear/);
 });
 
@@ -140,7 +151,7 @@ test("ruleLines: a line per finding within the budget", () => {
   assert.equal(ruleLines([]), "");
 });
 
-test("/topo hosted: rule findings from the forge's files; Bino hears them; Settings lists the rules", async () => {
+test("/apps/:id hosted: rule findings from the forge's files; Bino hears them; Settings lists the rules", async () => {
   const pack = createTopoPack();
   const { get } = packApp([pack], {
     hosted: true,
@@ -158,7 +169,7 @@ test("/topo hosted: rule findings from the forge's files; Bino hears them; Setti
         }) as Record<string, string>)[`${repo}:${path}`],
     },
   });
-  const text = await (await get("/topo")).text();
+  const text = await (await get("/apps/quill")).text();
   assert.match(text, /rule: owner<\/span> It&#39;s active, but names no owner/);
   assert.match(text, /It uses ACME\/old, which is deprecated/);
   assert.match(text, /It uses ACME\/gone, which isn&#39;t followed/);

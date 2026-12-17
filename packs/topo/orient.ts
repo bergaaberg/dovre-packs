@@ -7,7 +7,7 @@ import { KINDS, runsIn } from "@bergaaberg/peak";
 import type { Coverage } from "./catalog.ts";
 import { CF_NAMES, type Drift, type Missing } from "./drift.ts";
 import type { Finding } from "./rules.ts";
-import type { TopoEntry, TopoProblem, TopoRepo } from "./scan.ts";
+import { domainOf, type TopoEntry, type TopoProblem, type TopoRepo } from "./scan.ts";
 
 const short = (s: string) => s.replace(/^.*\//, "").toLowerCase();
 const repoMatches = (r: TopoRepo, query: string): boolean => {
@@ -28,7 +28,8 @@ export function topoMapLines(entries: TopoEntry[], coverage: Coverage[] = []): s
     const desc = p.description ? ` — ${p.description.replace(/\s+/g, " ").trim().slice(0, 120)}` : "";
     const prod = runsIn(p);
     const runCount = KINDS.reduce((n, k) => n + (prod[k]?.length ?? 0), 0);
-    const bits = [p.tier ?? "active"];
+    const domain = domainOf(e);
+    const bits = [...(domain ? [domain] : []), p.tier ?? "active"];
     if (p.components.length) bits.push(`${p.components.length} components`);
     if (runCount) bits.push(`${runCount} runs`);
     return `${name} (${bits.join(", ")})${desc}`.slice(0, 380);
@@ -48,8 +49,10 @@ export function topoMapLines(entries: TopoEntry[], coverage: Coverage[] = []): s
 export function topoRepoBrief(entry: TopoEntry, findings: Finding[], drift?: Drift): string {
   const p = entry.peak;
   const out: string[] = [];
+  const domain = domainOf(entry);
   const head = [
     `**${p.name}** (\`${entry.full ?? entry.repo}\`)`,
+    ...(domain ? [`Domain: ${domain}`] : []),
     `Tier: ${p.tier ?? "active"}`,
     ...(p.owner ? [`Owner: ${p.owner}`] : []),
     ...(p.url ? [`URL: ${p.url}`] : []),

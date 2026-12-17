@@ -1,5 +1,10 @@
 # topo
 
+## 1.3.0 — 2026-12-17
+
+- Replaces the procedural SVG contour map on `/topo` with the `/apps` catalog (grouped/filterable by domain and tier, showing health dot, deployed runs, open PRs, last shipped date, and checks) and `/apps/:id` App Dossier hosting `topo/app-status`, `topo/app-work`, `topo/app-activity`, and `topo/app-checks` slots.
+- Preserves optional `domain` from `peak.yaml`, removes the dead `/ops#` link in favor of direct `health.links`, orders standard `docs` keys first, moves Topo into the Apps navigation group, and keeps `/topo` and `/atlas` as 301 redirects to `/apps`.
+
 ## 1.2.0 — 2026-12-16
 
 - Exposes `Pack.orient` (`map`, `brief`, `next`) and read-only lookups (`map`, `brief`, `checks`) so Bino and MCP agents can query `peak.yaml` architecture, components, docs, and drift checks.

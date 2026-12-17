@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTopoPack, ForgeCatalog, lastPush, TopoCatalog, TopoScanner } from "../index.ts";
 import { forgeUrls } from "../forge.ts";
-import { topoPage } from "../view.ts";
+import { appsPage } from "../view.ts";
 import type { Coverage, TopoEntry } from "../index.ts";
 import type { EveryRepo, PackForge } from "dovre/pack.ts";
 import { HOSTILE as H, assertInert, packApp, testContext } from "dovre/pack-testing.ts";
@@ -142,7 +142,7 @@ test("TopoCatalog: a checkout's file wins; the forge fills in the rest; coverage
   assert.deepEqual([scratch.dir, scratch.full], [join(dir, "scratch"), "acme/scratch"], "one finding for a repo that's both");
 });
 
-test("/topo hosted: the forge's files, linked on the forge; coverage; agents start on the Mac; a hostile file stays inert", async () => {
+test("/apps & /apps/:id hosted: the forge's files, linked on the forge; coverage; agents start on the Mac; a hostile file stays inert", async () => {
   const pack = createTopoPack();
   const { get } = packApp([pack], {
     hosted: true,
@@ -154,12 +154,21 @@ test("/topo hosted: the forge's files, linked on the forge; coverage; agents sta
       repos: async () => ["ACME/quill", "ACME/plain", "ACME/evil"],
       file: async (repo, path) =>
         (({
-          "ACME/quill:peak.yaml": "name: Quill\ntier: active\ndocs:\n  plan: docs/PLAN.md\nshiny: 1\n",
+          "ACME/quill:peak.yaml": "name: Quill\ntier: active\ndomain: publishing\ndocs:\n  plan: docs/PLAN.md\nshiny: 1\n",
           "ACME/evil:peak.yaml": `name: ${JSON.stringify(H)}\ndescription: ${JSON.stringify(H)}\ntier: ${JSON.stringify(H)}\ndocs:\n  ${JSON.stringify(H)}: ${JSON.stringify(`${H}.md`)}\n${JSON.stringify(H)}: 1\n`,
         }) as Record<string, string>)[`${repo}:${path}`],
     },
   });
-  const res = await get("/topo?at=acme/quill");
+  const cat = await get("/apps");
+  assert.equal(cat.status, 200);
+  const catText = await cat.text();
+  assert.match(catText, /Quill/);
+  assert.match(catText, /publishing/);
+  assert.match(catText, /href="\/apps\?at=acme%2Fplain"/, "a repo without a file is in needs attention");
+  assert.match(catText, /ACME\/plain/);
+  assertInert("/apps hosted", catText);
+
+  const res = await get("/apps/quill");
   assert.equal(res.status, 200);
   const text = await res.text();
   assert.match(text, /Quill/);
@@ -168,30 +177,28 @@ test("/topo hosted: the forge's files, linked on the forge; coverage; agents sta
   assert.doesNotMatch(text, /href="\/code\//, "there's no code viewer hosted");
   assert.match(text, /topo-sev warn">warnings<\/span>/);
   assert.match(text, /Unknown key &quot;shiny&quot;/);
-  assert.match(text, /href="\/topo\?at=acme%2Fplain"/, "a repo without a file is off the map");
-  assert.match(text, /ACME\/plain/);
-  assertInert("/topo hosted", text);
-  for (const at of ["acme/evil", "acme/plain"]) assertInert(`/topo hosted at ${at}`, await (await get(`/topo?at=${encodeURIComponent(at)}`)).text());
+  assertInert("/apps/quill hosted", text);
+  for (const url of ["/apps/evil", "/apps?at=acme%2Fplain"]) assertInert(`/apps hosted ${url}`, await (await get(url)).text());
+
+  const redir = await get("/topo?at=acme/quill");
+  assert.deepEqual([redir.status, redir.headers.get("location")], [301, "/apps/quill"]);
 
   const facts = pack.slots!(testContext({ hosted: true }))["pr.facts"]!({ repo: "ACME/quill", number: 1, branch: "x", title: "x", url: "https://github.com/ACME/quill/pull/1" });
   assert.match(String(facts.map(([, v]) => v).join("")), /blob\/HEAD\/docs\/PLAN\.md/, "a PR's docs link to the forge too");
 });
 
-test("topoPage: agents start where there's a checkout, or hosted (on the Mac); not locally for a repo only on the forge", () => {
+test("appsPage & off-the-map: agents start where there's a checkout, or hosted (on the Mac); not locally for a repo only on the forge", () => {
   const far: TopoEntry = { repo: "far", full: "acme/far", ...forgeUrls({ id: "github", host: "github.com" }, "acme/far"), file: "peak.yaml", peak: { version: 1, name: "Far", tier: "active", components: [{ name: "web", owns: ["web"] }], docs: {}, uses: [], environments: {} } };
   const plain: Coverage = { repo: "plain", full: "acme/plain", web: "https://github.com/acme/plain", kind: "uncataloged", lines: [] };
-  const local = String(topoPage({ entries: [far], coverage: [plain] })) + String(topoPage({ entries: [far], coverage: [plain], at: "acme/plain" }));
+  const local = String(appsPage({ entries: [far], coverage: [plain] })) + String(appsPage({ entries: [far], coverage: [plain], at: "acme/plain" }));
   assert.doesNotMatch(local, /\/agents\/new\?repo=(far|plain)/);
   assert.match(local, /href="https:\/\/github\.com\/acme\/plain"[^>]*>Repo ↗/);
-  const hosted = String(topoPage({ entries: [far], coverage: [plain], hosted: true }));
-  assert.match(hosted, /href="\/agents\/new\?repo=far"/);
-  assert.match(hosted, /Focus agent/);
-  assert.match(String(topoPage({ entries: [far], coverage: [plain], hosted: true, at: "acme/plain" })), /href="\/agents\/new\?repo=plain&amp;prompt=Write/);
+  assert.match(String(appsPage({ entries: [far], coverage: [plain], hosted: true, at: "acme/plain" })), /href="\/agents\/new\?repo=plain&amp;prompt=Write/);
 });
 
-test("topoPage: says when there's nothing to read, and what the forge couldn't read", () => {
-  assert.match(String(topoPage({ entries: [], reads: { checkouts: false, forge: false } })), /Nothing to read/);
-  const out = String(topoPage({ entries: [], reads: { checkouts: false, forge: true }, unread: { error: "Couldn't list the repos on GitHub: 401", failed: ["acme/a", "acme/b"] } }));
+test("appsPage: says when there's nothing to read, and what the forge couldn't read", () => {
+  assert.match(String(appsPage({ entries: [], reads: { checkouts: false, forge: false } })), /Nothing to read/);
+  const out = String(appsPage({ entries: [], reads: { checkouts: false, forge: true }, unread: { error: "Couldn't list the repos on GitHub: 401", failed: ["acme/a", "acme/b"] } }));
   assert.doesNotMatch(out, /Nothing to read/);
   assert.match(out, /Couldn(&#39;|')t list the repos on GitHub: 401\. What(&#39;|')s shown is from the last read that worked\./);
   assert.match(out, /Couldn(&#39;|')t read 2 repos this time: acme\/a, acme\/b\./);

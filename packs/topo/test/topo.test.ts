@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTopoPack, TopoScanner, type TopoEntry } from "../index.ts";
-import { topoPage, foldNames, binoLines, draftPrompt, fixPrompt } from "../view.ts";
+import { appsPage, binoLines, dossierPage, draftPrompt, findingsPrompt, fixPrompt, foldNames } from "../view.ts";
 import { html, type PrSlotArg, type Slots } from "dovre/pack.ts";
 import { HOSTILE as H, assertInert, packApp, testContext } from "dovre/pack-testing.ts";
 
@@ -197,10 +197,31 @@ test("agents.new slot: a checkout's components set the prompt", () => {
   assert.match(out, /\.claude%2Frules%2Fdb\.md/);
 });
 
-test("topoPage: a place per repo on the map, the picked one's card (components, docs, focus links), what's off the map", () => {
+test("TopoScanner & orient: optional domain is kept cleanly without unknown-key warnings", async () => {
+  const dir = codeDir({
+    quill: `domain: publishing\n${QUILL}`,
+  });
+  try {
+    const scanner = new TopoScanner(dir);
+    const [entry] = scanner.list();
+    assert.equal(entry?.domain, "publishing");
+    assert.deepEqual(entry?.warnings ?? [], [], "domain emits no unknown-key warning");
+    const pack = createTopoPack({ scanner });
+    const ctx = testContext({ codeDir: dir });
+    const mapLines = await pack.orient!(ctx).map!();
+    assert.ok(mapLines.some((l) => l.includes("publishing, active")), mapLines.join("\n"));
+    const brief = await pack.orient!(ctx).brief!("quill");
+    assert.match(brief ?? "", /Domain: publishing/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("appsPage & dossierPage: catalog table, app dossier (components, docs, focus links), and needs-attention items", () => {
   const entries: TopoEntry[] = [
     {
       repo: "quill",
+      domain: "publishing",
       dir: "/x/quill",
       file: "peak.yaml",
       peak: {
@@ -214,7 +235,7 @@ test("topoPage: a place per repo on the map, the picked one's card (components, 
           { name: "db", owns: ["packages/db/src"], rules: ".claude/rules/db.md" },
         ],
         docs: { plan: "docs/PLAN.md", rules: "CLAUDE.md" },
-        health: { workers: ["quill-web"] },
+        health: { workers: ["quill-web"], links: ["https://quill.example/health"] },
         uses: [],
         environments: {},
       },
@@ -222,64 +243,74 @@ test("topoPage: a place per repo on the map, the picked one's card (components, 
     { repo: "harbor", dir: "/x/harbor", file: "peak.yaml", peak: { version: 1, name: "Harbor", description: "Laid-back Roman city builder", tier: "utility", components: [], docs: { design: "docs/DESIGN.md" }, uses: [], environments: {} } },
   ];
   const plain = { repo: "plain-repo", dir: "/x/plain-repo", kind: "uncataloged" as const, lines: [] };
-  const out = String(topoPage({ entries, coverage: [plain] }));
-  assert.match(out, /<svg class="topo-svg"/);
-  assert.match(out, /<a class="topo-place on" href="\/topo\?at=quill"/, "the first place is picked");
-  assert.match(out, /<a class="topo-place" href="\/topo\?at=harbor"/);
-  assert.match(out, /<a class="topo-chip" href="\/topo\?at=plain-repo"/, "a repo without a file is off the map");
-  for (const re of [/Quill/, /quill\.example/, /Focus%20on%20component/, /\.claude\/rules\/db\.md/, /docs%2FPLAN\.md/, /no peak\.yaml/, /OFF THE MAP/, /2 cataloged repos · 1 to look at/]) assert.match(out, re);
-  assert.doesNotMatch(out, /Laid-back/, "only the picked place has a card");
-  assert.doesNotMatch(out, /range\.yaml/);
+  const catalog = String(appsPage({ entries, coverage: [plain] }));
+  assert.doesNotMatch(catalog, /topo-svg/, "SVG contour map removed");
+  assert.doesNotMatch(catalog, /\/ops#/, "dead /ops# link removed");
+  assert.match(catalog, /<a class="topo-appname" href="\/apps\/quill">Quill<\/a>/);
+  assert.match(catalog, /<a class="topo-appname" href="\/apps\/harbor">Harbor<\/a>/);
+  assert.match(catalog, /<a href="\/apps\?at=plain-repo">plain-repo<\/a>/, "repo without peak.yaml is under Needs attention");
+  assert.match(catalog, /2 cataloged apps · 1 domain · 1 to look at/);
 
-  const harbor = String(topoPage({ entries, coverage: [plain], at: "HARBOR" }));
-  assert.match(harbor, /Laid-back Roman city builder/);
-  assert.match(harbor, /docs%2FDESIGN\.md/);
-  assert.match(harbor, /<tr class="on"><th scope="row"><a href="\/topo\?at=harbor">harbor/, "the list marks it too");
+  const harborModel = { places: [{ key: "harbor", entry: entries[1]!, band: 2 as const, deprecated: false, findings: [], glyphs: [], missing: [], uses: [], services: [], usedBy: [], looks: [] }], off: [] };
+  const harborDossier = String(dossierPage({
+    entry: entries[1]!,
+    place: harborModel.places[0]!,
+    model: harborModel,
+    hosted: false,
+    slots: { status: [], work: [], activity: [], checks: [] },
+  }));
+  assert.match(harborDossier, /Laid-back Roman city builder/);
+  assert.match(harborDossier, /docs%2FDESIGN\.md/);
 
   // #140: a repo without a file offers an agent session that drafts its peak.yaml.
-  assert.match(String(topoPage({ entries, coverage: [plain], at: "plain-repo" })), /href="\/agents\/new\?repo=plain-repo&(amp;)?prompt=Write%20a%20peak\.yaml[^"]*peak%20check[^"]*"[^>]*>Write peak\.yaml<\/a>/);
+  assert.match(String(appsPage({ entries, coverage: [plain], at: "plain-repo" })), /href="\/agents\/new\?repo=plain-repo&(amp;)?prompt=Write%20a%20peak\.yaml[^"]*peak%20check[^"]*"[^>]*>Write peak\.yaml<\/a>/);
 
-  const broken = String(topoPage({ entries, coverage: [{ repo: "bad", dir: "/x/bad", kind: "problems", file: "peak.yaml", lines: ["name is required.", "url must be an http(s) URL."] }], at: "bad" }));
+  const broken = String(appsPage({ entries, coverage: [{ repo: "bad", dir: "/x/bad", kind: "problems", file: "peak.yaml", lines: ["name is required.", "url must be an http(s) URL."] }], at: "bad" }));
   assert.match(broken, /unreadable/);
   assert.match(broken, /name is required\. url must be an http\(s\) URL\./);
   assert.match(broken, /href="\/code\/bad\?path=peak\.yaml"/);
   assert.match(broken, /href="\/agents\/new\?repo=bad&(amp;)?prompt=peak\.yaml%20in%20this%20repo%20has%20problems/);
 
   const hostile = { entries: [{ ...entries[1]!, repo: H }], coverage: [{ repo: H, dir: "/x", kind: "problems" as const, file: "peak.yaml", lines: [H] }, { repo: H, full: `o/${H}`, web: `https://github.com/o/${H}`, blob: `https://github.com/o/${H}/blob/HEAD/`, kind: "warnings" as const, file: "peak.yaml", lines: [H] }, { repo: H, kind: "uncataloged" as const, lines: [] }] };
-  for (const at of [undefined, H, H.toLowerCase()]) for (const style of ["lanes", "rings", "off"] as const) assertInert(`topo ${style} at ${at}`, String(topoPage({ ...hostile, at, map: { style } })));
-
-  const list = String(topoPage({ entries, map: { style: "off" } }));
-  assert.doesNotMatch(list, /topo-svg/, "off: no map");
-  assert.match(list, /<table class="topo-table">[\s\S]*quill[\s\S]*harbor/);
-  assert.match(String(topoPage({ entries, map: { style: "lanes", unknown: "<b>" } })), /<code>TOPO_MAP<\/code> is <code>&lt;b&gt;<\/code>, which isn(&#39;|')t a style/);
+  for (const at of [undefined, H, H.toLowerCase()]) assertInert(`apps at ${at}`, String(appsPage({ ...hostile, at })));
 });
 
-test("the topo pack: in the menu's Code group and in search; /topo served, /atlas redirects; off without a code folder", async () => {
+test("the topo pack: in the menu's Apps group and in search; /apps served, /topo and /atlas redirect; off when PACK_TOPO=off", async () => {
   const pack = createTopoPack();
   const nav = pack.nav!(testContext());
-  assert.deepEqual(nav.map((n) => [n.href, n.title, n.icon, n.group]), [["/topo", "Topo", "contours", "Code"]]);
-  assert.ok(pack.pages!(testContext()).some((p) => p.href === "/topo"));
+  assert.deepEqual(nav.map((n) => [n.href, n.title, n.icon, n.group]), [["/apps", "Apps", "contours", "Apps"]]);
+  assert.ok(pack.pages!(testContext()).some((p) => p.href === "/apps"));
   assert.equal(pack.manifest.execution, "any", "hosted it reads the forge");
 
   const { get } = packApp([pack], { codeDir: codeDir({ quill: QUILL }) });
-  const res = await get("/topo");
+  const res = await get("/apps");
   assert.equal(res.status, 200);
   const text = await res.text();
-  assert.match(text, /Topo/);
+  assert.match(text, /Apps/);
   assert.match(text, /Rescan/);
   assert.match(text, /Quill/);
-  assert.match(text, /href="\/topo"/, "the menu links it");
-  assert.equal((await get("/topo?refresh=1")).status, 200);
+  assert.match(text, /href="\/apps"/, "the menu links it");
+  assert.equal((await get("/apps?refresh=1")).status, 200);
+  const dRes = await get("/apps/quill");
+  assert.equal(dRes.status, 200);
+  const dText = await dRes.text();
+  assert.match(dText, /Focus%20on%20component/);
+  assert.match(dText, /\.claude%2Frules%2Fdb\.md/);
+  assert.doesNotMatch(dText, /\/ops#/);
+
+  const topoRedir = await get("/topo?at=quill");
+  assert.deepEqual([topoRedir.status, topoRedir.headers.get("location")], [301, "/apps/quill"]);
   const old = await get("/atlas?tier=active");
-  assert.deepEqual([old.status, old.headers.get("location")], [301, "/topo?tier=active"], "Atlas's old links still land");
+  assert.deepEqual([old.status, old.headers.get("location")], [301, "/apps?tier=active"], "Atlas's old links still land on /apps");
 
   const off = packApp([createTopoPack()], { codeDir: codeDir({ quill: QUILL }), env: { PACK_TOPO: "off" } });
+  assert.equal((await off.get("/apps")).status, 404);
   assert.equal((await off.get("/topo")).status, 404);
   assert.equal((await off.get("/atlas")).status, 404);
   await createTopoPack().init!(testContext({ hosted: true }));
 });
 
-test("a hostile manifest stays inert on /topo and in every slot", async () => {
+test("a hostile manifest stays inert on /apps, /apps/:id, and in every slot", async () => {
   // Markup in every text field (the parser rejects non-http urls, so the url stays valid).
   const dir = codeDir({
     "shop-api": `name: ${JSON.stringify(H)}
@@ -297,9 +328,12 @@ components:
   const scanner = new TopoScanner(dir);
   assert.equal(scanner.list().length, 1, "the hostile manifest parses");
   const { get } = packApp([createTopoPack({ scanner })], { codeDir: dir });
-  const res = await get("/topo");
+  const res = await get("/apps");
   assert.equal(res.status, 200);
-  assertInert("/topo", await res.text());
+  assertInert("/apps", await res.text());
+  const dres = await get("/apps/shop-api");
+  assert.equal(dres.status, 200);
+  assertInert("/apps/shop-api", await dres.text());
   const sl = slotsOf(dir);
   assertInert("agents.new", String(sl["agents.new"]!({ repo: "shop-api" })));
   assertInert("pr.lead", String(sl["pr.lead"]!({ repo: "shop-api", number: 7, branch: "feat/x", title: "x", url: "https://ghe/shop-api/pull/7" })));
@@ -349,22 +383,25 @@ test("topo detail panel: run and component rows wrap inside the card", async () 
   assert.match(rule(".topo-gi"), /flex: none/);
 });
 
-test("topo detail panel: the card's markup carries the wrapping classes", () => {
-  const entries: TopoEntry[] = [{ repo: "quill", dir: "/x/quill", file: "peak.yaml", peak: { version: 1, name: "Quill", tier: "active", components: [{ name: "web", owns: ["apps/web"] }], docs: {}, health: { workers: ["quill-web"] }, uses: [], environments: {} } }];
-  const out = String(topoPage({ entries, hosted: true }));
+test("topo detail panel: the dossier's markup carries the wrapping classes", () => {
+  const e: TopoEntry = { repo: "quill", dir: "/x/quill", file: "peak.yaml", peak: { version: 1, name: "Quill", tier: "active", components: [{ name: "web", owns: ["apps/web"] }], docs: {}, health: { workers: ["quill-web"] }, uses: [], environments: {} } };
+  const place = { key: "quill", entry: e, band: 0 as const, deprecated: false, findings: [], glyphs: [{ kind: "workers" as const, miss: false }], missing: [], uses: [], services: [], usedBy: [], looks: [] };
+  const out = String(dossierPage({ entry: e, place, model: { places: [place], off: [] }, hosted: true, slots: { status: [], work: [], activity: [], checks: [] } }));
   assert.match(out, /<li><strong>web<\/strong> <span class="topo-owns[^"]*">owns apps\/web<\/span><span class="topo-envs"><a href="[^"]*">Focus agent<\/a><\/span><\/li>/);
   assert.match(out, /<ul class="topo-runs">[\s\S]*?<span class="topo-rn">[\s\S]*?<span class="topo-envs">/);
 });
 
 test("topo detail panel: an unclaimed run's Claim or delete link sits in a wrapping .topo-envs", () => {
-  const entries: TopoEntry[] = [{ repo: "quill", dir: "/x/quill", file: "peak.yaml", peak: { version: 1, name: "Quill", tier: "active", components: [], docs: {}, health: { workers: [] }, uses: [], environments: {} } }];
-  const drift = { configured: true, declares: true, drift: { missing: [], orphans: [{ kind: "workers", name: "quill-stray" }] } } as unknown as Parameters<typeof topoPage>[0]["drift"];
-  const out = String(topoPage({ entries, drift, at: "quill" }));
+  const e: TopoEntry = { repo: "quill", dir: "/x/quill", file: "peak.yaml", peak: { version: 1, name: "Quill", tier: "active", components: [], docs: {}, health: { workers: [] }, uses: [], environments: {} } };
+  const drift = { configured: true, declares: true, drift: { missing: [], orphans: [{ kind: "workers" as const, name: "quill-stray" }] } };
+  const place = { key: "quill", entry: e, band: 0 as const, deprecated: false, findings: [], glyphs: [], missing: [], uses: [], services: [], usedBy: [], looks: ["cf:workers:quill-stray"] };
+  const off = [{ key: "cf:workers:quill-stray", what: "orphan" as const, orphan: { kind: "workers" as const, name: "quill-stray" }, like: "quill" }];
+  const out = String(dossierPage({ entry: e, place, model: { places: [place], off }, hosted: false, slots: { status: [], work: [], activity: [], checks: [] }, drift }));
   assert.match(out, /Unclaimed, looks like this repo/);
-  assert.match(out, /<ul class="topo-runs">(?:(?!<\/ul>)[\s\S])*<span class="topo-envs">\s*<a [^>]*>Claim or delete<\/a>/);
+  assert.match(out, /<ul class="topo-runs">(?:(?!<\/ul>)[\s\S])*<span class="topo-envs"><a [^>]*>Claim or delete<\/a>/);
 });
 
-test("topo: All repos folds unclaimed and off-the-map rows by kind and name prefix", () => {
+test("topo: Needs attention folds unclaimed and uncataloged rows by kind and name prefix", () => {
   const orphan = (kind: "workers" | "databases" | "queues", name: string) => ({ kind, name });
   const orphans = [
     ...["a", "b", "c"].map((n) => orphan("databases", `skribb-cms-${n}`)),
@@ -372,7 +409,7 @@ test("topo: All repos folds unclaimed and off-the-map rows by kind and name pref
     orphan("workers", "api-one"), orphan("workers", "api-two"),
     orphan("queues", "jobs"),
   ];
-  const out = String(topoPage({ entries: [], coverage: [{ repo: "plain-repo", dir: "/x/plain-repo", kind: "uncataloged" as const, lines: [] }], drift: { configured: true, declares: true, drift: { missing: [], orphans } } }));
+  const out = String(appsPage({ entries: [], coverage: [{ repo: "plain-repo", dir: "/x/plain-repo", kind: "uncataloged" as const, lines: [] }], drift: { configured: true, declares: true, drift: { missing: [], orphans } } }));
   assert.equal(out.match(/no file claims it/g)?.length, 6, "a row each for the 6 unfolded names, none for the 3 folded");
   assert.match(out, /<details class="topo-quiet"><summary>D1 databases: 6 unclaimed<\/summary>/, "closed group with a count");
   assert.match(out, /<summary>Workers: 2 unclaimed<\/summary>/);
@@ -380,7 +417,7 @@ test("topo: All repos folds unclaimed and off-the-map rows by kind and name pref
   assert.match(out, /<summary><code>skribb-cms-\*<\/code> · 3 D1 databases<\/summary>/, "3 share a prefix: one row");
   assert.doesNotMatch(out, /two-\*|api-\*/, "2 sharing a prefix stay separate");
   for (const n of ["two-a", "two-b", "api-one", "api-two", "plain", "jobs"]) assert.match(out, new RegExp(`>${n}</a>`));
-  assert.match(out, /<summary>Off the map: 1 repo<\/summary>/, "off-the-map rows are their own group");
+  assert.match(out, /<summary>Uncataloged: 1 repo<\/summary>/, "uncataloged rows are their own group");
 });
 
 test("foldNames: a prefix folds only the names that land on it; stragglers stay single", () => {
@@ -394,7 +431,7 @@ test("foldNames: a prefix folds only the names that land on it; stragglers stay 
 
 test("topo: a folded row opens when the picked name is inside it", () => {
   const orphans = [...["a", "b", "c"].map((n) => ({ kind: "databases" as const, name: `cms-${n}` })), { kind: "workers" as const, name: "solo" }];
-  const page = (at?: string) => String(topoPage({ entries: [], coverage: [], drift: { configured: true, declares: true, drift: { missing: [], orphans } }, at }));
+  const page = (at?: string) => String(appsPage({ entries: [], coverage: [], drift: { configured: true, declares: true, drift: { missing: [], orphans } }, at }));
   assert.match(page("cf:databases:cms-b"), /<details class="topo-quiet" open><summary><code>cms-\*<\/code>/);
   assert.match(page("cf:workers:solo"), /<details class="topo-quiet"><summary><code>cms-\*<\/code>/);
 });
@@ -405,7 +442,7 @@ test("topo: folded and unfolded rows keep hostile names inert", () => {
     ...names.flatMap((n) => [1, 2, 3].map((i) => ({ kind: "databases" as const, name: `${n}-${i}` }))),
     ...names.map((n) => ({ kind: "workers" as const, name: n })),
   ];
-  const out = String(topoPage({ entries: [], coverage: [], drift: { configured: true, declares: true, drift: { missing: [], orphans } }, at: names[0] }));
+  const out = String(appsPage({ entries: [], coverage: [], drift: { configured: true, declares: true, drift: { missing: [], orphans } }, at: names[0] }));
   assert.match(out, /<code>[^<]*-\*<\/code> · 3 D1 databases/);
   assertInert("topo folded", out);
   assert.doesNotMatch(out, /<script>alert/, "the raw tag never lands");
@@ -420,15 +457,15 @@ test("topo: a refused Cloudflare read says which token to edit, what to add, and
     { what: "queues" as const, why: "HTTP 500" },
   ] };
   const drift = { configured: true, read, declares: true };
-  const local = String(topoPage({ entries: [], drift }));
+  const local = String(appsPage({ entries: [], drift }));
   assert.match(local, /edit the token in <code>CF_API_TOKEN<\/code> at <a [^>]*href="https:\/\/dash\.cloudflare\.com\/profile\/api-tokens"/);
   assert.match(local, /add <strong>Workers KV Storage Read<\/strong> and <strong>Workers R2 Storage Read<\/strong> \(Account, Read\)/);
   assert.match(local, /Settings → Topo/);
   assert.doesNotMatch(local, /wrangler secret put/);
-  const hosted = String(topoPage({ entries: [], drift, hosted: true }));
+  const hosted = String(appsPage({ entries: [], drift, hosted: true }));
   assert.match(hosted, /<code>wrangler secret put CF_API_TOKEN<\/code>/);
   // A failure that isn't a refusal names no permission to add.
-  const down = String(topoPage({ entries: [], drift: { ...drift, read: { ...read, failed: [read.failed[2]!] } } }));
+  const down = String(appsPage({ entries: [], drift: { ...drift, read: { ...read, failed: [read.failed[2]!] } } }));
   assert.match(down, /Couldn(&#39;|')t read from Cloudflare/);
   assert.doesNotMatch(down, /CF_API_TOKEN/);
 });

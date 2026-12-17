@@ -1,32 +1,48 @@
 /**
- * Topo's views: its page (/topo), a map of the repos by tier with what each uses between them and
- * its findings on it (map.ts lays it out), a card for the picked place, and every place as a list;
- * and what it puts in core pages' slots (the component picker on /agents/new, a PR's tier and docs,
- * New work's Projects) and Bino's lines.
+ * Topo's views: the Apps catalog (/apps), App Dossier (/apps/:id) with host slots (topo/app-*),
+ * architecture/docs/dependencies, and quiet drift/rule disclosures; plus core slots (PR cards,
+ * New work, /agents/new) and Bino's lines.
  */
 import { html } from "hono/html";
-import { type Child, Confirm, ConfirmSubmit, Empty, type Html, Item, Link, List, newTab, Notice, PageHeader, Panel, Pill, safeUrl, type Tone } from "dovre/pack.ts";
+import { type Child, Confirm, ConfirmSubmit, Empty, type Html, Item, Link, List, newTab, Notice, PageHeader, Panel, Pill, safeUrl, type Snapshot, type Tone } from "dovre/pack.ts";
 import { type Kind, KINDS, runsIn, SPEC_URL, type Peak } from "@bergaaberg/peak";
 import type { Coverage } from "./catalog.ts";
 import type { CloudRead } from "./cloud.ts";
 import { CF_NAMES, type Drift, type Missing, type Orphan } from "./drift.ts";
-import { clip, drawMap, type Glyph, type MapStyle, type Off, offKind, offName, type Picture, type Place, type RepoFinding, type Spot, STYLES, textW, topoModel, type TopoModel } from "./map.ts";
+import { appHref, appsAt, clip, type Glyph, keyOf, type Off, offKind, offName, orphanKey, type Place, type RepoFinding, topoModel, type TopoModel } from "./map.ts";
 import { type Finding, RULES, type RuleId } from "./rules.ts";
-import type { TopoEntry, TopoRepo } from "./scan.ts";
+import { domainOf, type TopoEntry, type TopoRepo } from "./scan.ts";
 import { WRITE } from "./fix.ts";
 
 /** Where an account's API tokens are edited. */
 const TOKENS_URL = "https://dash.cloudflare.com/profile/api-tokens";
+const NONE_DOMAIN = "_none";
+const DOC_ORDER = ["architecture", "design", "adr", "rules", "runbook"] as const;
+const TIER_RANK: Record<string, number> = { active: 0, production: 0, maintained: 1, scratch: 2, deprecated: 3, archive: 3 };
 
-/** Fix PRs (step 5), when the forge can open them: who I am there (a new file's owner), and how the last one went. */
+/** Fix PRs, when the forge can open them: who I am there (a new file's owner), and how the last one went. */
 export type PrOpts = { login?: string; said?: { ok: boolean; text: string; url?: string } };
 const PR_KIND = `topo.${WRITE}`;
 const said = (pr?: PrOpts) => (pr?.said ? Notice({ tone: pr.said.ok ? "ok" : "warn", children: html`${pr.said.text}${pr.said.url ? html` ${Link(pr.said.url, "Open the PR")}` : ""}` }) : "");
+
 /** Drops a missing thing from the repo's peak.yaml, in a PR. */
 const dropPr = (e: TopoEntry, m: { kind: string; name: string; worker?: string }, what: string) =>
   e.full
-    ? Confirm({ kind: PR_KIND, action: "/topo/pr", fields: { what: "drop", repo: e.full, kind: m.kind, name: m.name, ...(m.worker ? { worker: m.worker } : {}) }, label: "PR: take it out", question: html`Open a PR on ${e.full} taking ${what} <code>${m.name}</code> out of ${e.file}? It isn't on Cloudflare.` })
+    ? Confirm({ kind: PR_KIND, action: "/apps/pr", fields: { what: "drop", repo: e.full, kind: m.kind, name: m.name, ...(m.worker ? { worker: m.worker } : {}) }, label: "PR: take it out", question: html`Open a PR on ${e.full} taking ${what} <code>${m.name}</code> out of ${e.file}? It isn't on Cloudflare.` })
     : "";
+
+function claimOrphanPr(e: TopoEntry, o: Orphan): Html | "" {
+  if (!e.full) return "";
+  const claimable = o.kind !== "objects" || !!e.peak.runs?.workers?.some((w) => w.name === o.worker);
+  if (!claimable) return "";
+  return Confirm({
+    kind: PR_KIND,
+    action: "/apps/pr",
+    fields: { what: "claim", repo: e.full, kind: o.kind, name: o.name, ...(o.worker ? { worker: o.worker } : {}) },
+    label: `PR: claim it in ${e.repo}`,
+    question: html`Open a PR on ${e.full} adding <code>${o.name}</code> to ${o.kind === "objects" ? html`<code>${o.worker}</code>'s objects` : html`<code>runs.${o.kind}</code>`} in ${e.file}?`,
+  });
+}
 
 function tierTone(tier?: string): Tone {
   if (!tier) return "neutral";
@@ -36,6 +52,8 @@ function tierTone(tier?: string): Tone {
   if (t === "deprecated" || t === "archive") return "warn";
   return "neutral";
 }
+
+const tierRank = (tier?: string) => TIER_RANK[(tier ?? "active").toLowerCase()] ?? 2;
 
 /**
  * Where a repo's file opens: the code viewer for a checkout, else its page on the forge (the
@@ -50,8 +68,6 @@ export function fileHref(r: TopoRepo, path?: string): string | undefined {
 /** An agent can start in it: there's a checkout here, or hosted (the Mac's agents pick the checkout). */
 const agentable = (r: TopoRepo, hosted: boolean) => !!r.dir || hosted;
 const agentHref = (r: TopoRepo, prompt?: string) => `/agents/new?repo=${encodeURIComponent(r.repo)}${prompt ? `&prompt=${encodeURIComponent(prompt)}` : ""}`;
-/** The page with a place picked. */
-const atHref = (key: string) => safeUrl(`/topo?at=${encodeURIComponent(key)}`);
 
 /** "Code →" into the viewer, or "Repo ↗" on the forge. */
 function codeLink(r: TopoRepo, cls: string, label = "Code"): Html | "" {
@@ -59,22 +75,29 @@ function codeLink(r: TopoRepo, cls: string, label = "Code"): Html | "" {
   return r.web ? Link(r.web, "Repo ↗", cls) : "";
 }
 
+function hostLabel(u: string, fallback: string): string {
+  try {
+    const parsed = new URL(u);
+    const p = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    return `${parsed.host}${p} ↗`;
+  } catch {
+    return `${fallback} ↗`;
+  }
+}
+
 function repoLinks(entry: TopoEntry, hosted: boolean): Html {
   const parts: Child[] = [];
   if (entry.peak.url) {
-    const label = (() => {
-      try {
-        return `${new URL(entry.peak.url).host} ↗`;
-      } catch {
-        return "Site ↗";
-      }
-    })();
-    parts.push(html`<a class="t2" href="${safeUrl(entry.peak.url)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    parts.push(html`<a class="t2" href="${safeUrl(entry.peak.url)}" target="_blank" rel="noopener noreferrer">${hostLabel(entry.peak.url, "Site")}</a>`);
   }
   parts.push(codeLink(entry, "t2"));
   if (agentable(entry, hosted)) parts.push(html`<a class="t2" href="${agentHref(entry)}">Agent →</a>`);
-  if (entry.peak.health?.workers?.length || entry.peak.health?.links?.length) {
-    parts.push(html`<a class="t2" href="/ops#${encodeURIComponent(entry.repo)}">Health →</a>`);
+  const open = fileHref(entry, entry.file);
+  if (open) parts.push(html`<a class="t2" href="${safeUrl(open)}"${newTab(safeUrl(open))}>${entry.file}</a>`);
+  for (const link of entry.peak.health?.links ?? []) {
+    const safe = safeUrl(link);
+    if (!safe) continue;
+    parts.push(html`<a class="t2" href="${safe}"${newTab(safe)}>${hostLabel(link, "Health")}</a>`);
   }
   return html`<div class="buttons">${parts}</div>`;
 }
@@ -85,22 +108,22 @@ export type DriftView = { configured: boolean; read?: CloudRead; drift?: Drift; 
 /** What the page knows about the rules: the findings, which rules are off, and words in TOPO_RULES_OFF that aren't rules. */
 export type RulesView = { findings: Finding[]; off: Set<RuleId>; unknown: string[] };
 
-/** Topo's panel on Settings: the map's style, and each rule and whether it's on. */
-export function rulesSettings(off: Set<RuleId>, unknown: string[], map?: { style: MapStyle; unknown?: string }): Html {
-  return html`${map
-    ? html`<p class="notes">Map: <code>${map.style}</code>${map.unknown ? html` (<code>${map.unknown}</code> isn't a style)` : ""}. Set <code>TOPO_MAP</code> to one of ${STYLES.map((s, i) => html`${i ? ", " : ""}<code>${s}</code>`)}: lanes by tier, rings with active in the middle, terrain with active at the summit, or off for the list alone.</p>`
-    : ""}<p class="notes">Rules: ${RULES.map((r, i) => html`${i ? "; " : ""}<code>${r.id}</code> ${off.has(r.id) ? "(off)" : "(on)"} ${r.about}`)}${unknown.length ? html` Not rules, so ignored: ${unknown.join(", ")}.` : ""} Switch one off by naming it in <code>TOPO_RULES_OFF</code>.</p>`;
+/** Host slots rendered on an app's Dossier page (`topo/app-*`). */
+export type AppSlots = { status: Html[]; work: Html[]; activity: Html[]; checks: Html[] };
+
+/** Topo's panel on Settings: each rule and whether it's on. */
+export function rulesSettings(off: Set<RuleId>, unknown: string[]): Html {
+  return html`<p class="notes">Rules: ${RULES.map((r, i) => html`${i ? "; " : ""}<code>${r.id}</code> ${off.has(r.id) ? "(off)" : "(on)"} ${r.about}`)}${unknown.length ? html` Not rules, so ignored: ${unknown.join(", ")}.` : ""} Switch one off by naming it in <code>TOPO_RULES_OFF</code>.</p>`;
 }
 
-// ── The map ────────────────────────────────────────────────────────────────
+// ── Glyphs & shared pieces ────────────────────────────────────────────────
 
 const f1 = (n: number) => (Math.round(n * 10) / 10).toString();
 const worst = (fs: RepoFinding[]) => (fs.some((f) => f.sev === "bad") ? "bad" : "warn");
 const glyphKind = (k: Kind | "objects"): Kind => (k === "objects" ? "workers" : k);
-const GLYPH_W: Record<Kind, number> = { workers: 7, databases: 7, stores: 7, buckets: 8, queues: 11 };
 const GLYPH_NAMES: Record<Kind, string> = { workers: "worker", databases: "database", stores: "store", buckets: "bucket", queues: "queue" };
 
-/** A resource's mark, centred on (cx, cy): worker ■, database ●, store ◆, bucket ▲, queue ▬. */
+/** A resource's mark: worker ■, database ●, store ◆, bucket ▲, queue ▬. */
 function glyph(kind: Kind, cx: number, cy: number, miss = false): Html {
   const cls = `topo-g${miss ? " miss" : ""}`;
   const x = f1(cx);
@@ -119,91 +142,8 @@ function glyph(kind: Kind, cx: number, cy: number, miss = false): Html {
   }
 }
 
-/** A mark on its own, for the card, the list and the legend. */
+/** A mark on its own, for rows and lists. */
 const glyphIcon = (kind: Kind, miss = false) => html`<svg class="topo-gi" viewBox="0 0 12 10" aria-hidden="true">${glyph(kind, 6, 5, miss)}</svg>`;
-
-function badge(n: number, sev: string, cx: number, cy: number): Html {
-  const w = Math.max(16, String(n).length * 6.5 + 8);
-  return html`<rect class="topo-badge ${sev}" x="${f1(cx - w / 2)}" y="${f1(cy - 8)}" width="${f1(w)}" height="16" rx="8"></rect><text class="topo-bt" x="${f1(cx)}" y="${f1(cy + 3.5)}">${n}</text>`;
-}
-
-function placeSvg(s: Spot, on: boolean): Html {
-  const p = s.place;
-  const name = clip(p.entry.repo, 18);
-  const lw = textW(name, 11) + 12;
-  const n = p.findings.length;
-  const glyphs = p.glyphs.slice(0, 8);
-  let gx = s.x - (glyphs.reduce((a, g) => a + GLYPH_W[g.kind] + 3, 0) - 3) / 2;
-  const marks = glyphs.map((g: Glyph) => {
-    const m = glyph(g.kind, gx + GLYPH_W[g.kind] / 2, s.y + 32, g.miss);
-    gx += GLYPH_W[g.kind] + 3;
-    return m;
-  });
-  const label = `${p.entry.full ?? p.entry.repo}, ${p.entry.peak.tier}${n ? `, ${n} ${n === 1 ? "finding" : "findings"}` : ""}`;
-  return html`<a class="topo-place${on ? " on" : ""}${p.deprecated ? " dep" : ""}" href="${atHref(p.key)}" aria-label="${label}"><title>${label}</title><circle class="topo-dot" cx="${f1(s.x)}" cy="${f1(s.y)}" r="6"></circle><rect class="topo-pn" x="${f1(s.x - lw / 2)}" y="${f1(s.y + 9)}" width="${f1(lw)}" height="15" rx="5"></rect><text class="topo-pt" x="${f1(s.x)}" y="${f1(s.y + 20.5)}">${name}</text>${marks}${
-    n ? badge(n, worst(p.findings), s.x + 12, s.y - 9) : ""
-  }</a>`;
-}
-
-function chipSvg(c: Picture["chips"][number], on: boolean): Html {
-  const o = c.off;
-  const name = clip(offName(o), 28);
-  const kind = offKind(o);
-  const nameX = c.x + 22;
-  const icon = o.what === "orphan" ? glyph(glyphKind(o.orphan.kind), c.x + 12, c.y) : html`<circle class="topo-g repo" cx="${f1(c.x + 12)}" cy="${c.y}" r="3.5"></circle>`;
-  return html`<a class="topo-chip${on ? " on" : ""}" href="${atHref(o.key)}" aria-label="${offName(o)}, ${kind}"><title>${offName(o)}, ${kind}</title><rect class="topo-cr" x="${f1(c.x)}" y="${c.y - 11}" width="${f1(c.w)}" height="22" rx="6"></rect>${icon}<text class="topo-ct" x="${f1(nameX)}" y="${c.y + 4}">${name}</text><text class="topo-ck" x="${f1(nameX + textW(name, 10.5) + 6)}" y="${c.y + 3.5}">${kind}</text></a>`;
-}
-
-function mapSvg(pic: Picture, at: string, count: number, findings: number): Html {
-  const { trails, hints } = pic;
-  const strip = pic.chips.length || pic.more;
-  return html`<div class="topo-map"><svg class="topo-svg" viewBox="0 0 ${pic.w} ${pic.h}" role="group" aria-label="Map of ${count} repos by tier, with what each uses and ${findings} findings. The list below has the same.">
-<rect class="topo-sea" x="0" y="0" width="${pic.w}" height="${pic.h}"></rect>
-${pic.bands.map((d, i) => html`<path class="topo-band b${i}" d="${d}"></path>`)}
-<path class="topo-minor" d="${pic.minor}"></path><path class="topo-idx" d="${pic.index}"></path>
-${strip ? html`<path class="topo-shore" d="${pic.shore}"></path><path class="topo-coast" d="${pic.coast}"></path>` : ""}
-<path class="topo-hint" d="${hints.plain}"></path>
-<path class="topo-tr" d="${trails.plain.d}"></path><path class="topo-ar" d="${trails.plain.ar}"></path>
-<path class="topo-tr warn" d="${trails.warn.d}"></path><path class="topo-ar warn" d="${trails.warn.ar}"></path>
-<path class="topo-tr hot" d="${trails.hot.d}"></path><path class="topo-ar hot" d="${trails.hot.ar}"></path>
-<path class="topo-hint hot" d="${hints.hot}"></path>
-${pic.labels.map((l) => html`<text class="topo-bl${l.start ? " start" : ""}" x="${l.x}" y="${l.y}">${l.text}</text>`)}
-${pic.services.map((v) => {
-  const t = `${v.name} · service`;
-  const w = textW(t, 10.5) + 14;
-  return html`<g class="topo-svc${v.hot ? " hot" : ""}"><rect x="${f1(v.x - w / 2)}" y="${v.y - 10}" width="${f1(w)}" height="20" rx="5"></rect><text x="${v.x}" y="${v.y + 3.5}">${t}</text></g>`;
-})}
-${pic.spots.map((s) => placeSvg(s, s.place.key === at))}
-${strip ? html`<text class="topo-shl" x="18" y="${pic.h - 82}">OFF THE MAP · NO FILE CLAIMS THESE</text>` : ""}
-${pic.more ? html`<a href="#topo-list" class="topo-more"><text class="topo-shl end" x="${pic.w - 18}" y="${pic.h - 82}">+${pic.more} MORE IN THE LIST</text></a>` : ""}
-${pic.chips.map((c) => chipSvg(c, c.off.key === at))}
-</svg></div>`;
-}
-
-function legend(style: MapStyle): Html {
-  const tiers = style === "rings" ? "Rings are tiers: active in the middle" : style === "terrain" ? "Height is tier: active at the summit" : "Lanes are tiers: active at the top";
-  return html`<div class="topo-legend"><span>${tiers}</span><span><svg class="topo-li" viewBox="0 0 22 6" aria-hidden="true"><path class="topo-tr" d="M0 3 H22"></path></svg>uses</span><span>${KINDS.map(
-    (k) => html`${glyphIcon(k)}${GLYPH_NAMES[k]} `,
-  )}</span><span>${glyphIcon("workers", true)}declared, missing</span><span><span class="topo-n bad">1</span><span class="topo-n warn">1</span>findings</span></div>`;
-}
-
-/** On a phone: a band per tier holding the names, then what's off the map. */
-function phoneBands(model: TopoModel, at: string): Html {
-  const bands: [string, Place[]][] = [
-    ["Active", model.places.filter((p) => p.band === 0)],
-    ["Maintained", model.places.filter((p) => p.band === 1)],
-    ["Scratch and other", model.places.filter((p) => p.band === 2)],
-  ];
-  const chip = (key: string, name: string, n: number, sev: string, cls = "") =>
-    html`<a class="topo-pchip${key === at ? " on" : ""}${cls}" href="${atHref(key)}">${name}${n ? html` <span class="topo-n ${sev}">${n}</span>` : ""}</a>`;
-  return html`<div class="topo-phone">${bands
-    .filter(([, ps]) => ps.length)
-    .map(([label, ps]) => html`<div class="topo-pband"><p class="topo-ph">${label}</p>${ps.map((p) => chip(p.key, p.entry.repo, p.findings.length, worst(p.findings), p.deprecated ? " dep" : ""))}</div>`)}${
-    model.off.length ? html`<div class="topo-pband off"><p class="topo-ph">Off the map</p>${model.off.map((o) => chip(o.key, offName(o), 0, "warn"))}</div>` : ""
-  }</div>`;
-}
-
-// ── The card ───────────────────────────────────────────────────────────────
 
 function findingBox(f: { sev: string; tag: string; why: string; fix: string }): Html {
   return html`<div class="topo-f"><span class="topo-sev ${f.sev}">${f.tag}</span> ${f.why} <span class="topo-fix">Fix: ${f.fix}</span></div>`;
@@ -233,86 +173,74 @@ function runsOf(p: Place): { kind: Kind; name: string; envs: { env: string; miss
   return [...out.values()];
 }
 
-function repoCard(p: Place, model: TopoModel, hosted: boolean, pr?: PrOpts): Html {
-  const { entry } = p;
-  const peak = entry.peak;
-  const open = fileHref(entry, entry.file);
-  const runs = runsOf(p);
-  const objects = p.missing.filter((m) => m.kind === "objects");
-  const named = (key: string) => model.places.find((x) => x.key === key);
-  const warnUse = (k: string) => p.findings.some((f) => f.uses && f.uses.toLowerCase() === (named(k)?.entry.full ?? "").toLowerCase());
-  const docs = Object.entries(peak.docs ?? {}).filter(([, path]) => typeof path === "string" && path.trim());
-  return html`
-    ${said(pr)}<div class="topo-ch"><h2>${entry.repo}</h2>${Pill({ tone: tierTone(peak.tier), children: peak.tier })}</div>
-    <p class="topo-sub">${entry.full ?? entry.repo}${peak.name !== entry.repo ? html` · ${peak.name}` : ""} · owner ${peak.owner ?? "none"}</p>
-    ${peak.description ? html`<p class="topo-about">${peak.description}</p>` : ""}
-    ${repoLinks(entry, hosted)}
-    ${section(
-      "Findings",
-      html`${p.findings.length ? p.findings.map(findingBox) : html`<p><span class="topo-sev ok">clear</span></p>`}
-      <div class="buttons">${p.findings.length && agentable(entry, hosted) ? btn(agentHref(entry, findingsPrompt(entry.file, p.findings)), "Fix with an agent", true, "Start an agent session that fixes them") : ""}${open ? btn(open, `Open ${entry.file}`) : ""}</div>`,
-    )}
-    ${section(
-      "Runs",
-      runs.length || objects.length
-        ? html`<ul class="topo-runs">${runs.map(
-            (r) => html`<li>${glyphIcon(r.kind, r.envs.some((e) => e.miss))}<span class="topo-rn"><span class="t3">${GLYPH_NAMES[r.kind]}</span> ${r.name}</span><span class="topo-envs">${r.envs.map(
-              (e) => html`<span class="topo-env${e.miss ? " miss" : ""}">${e.env}${e.miss ? ": missing" : ""}</span>`,
-            )}${pr && r.envs.some((e) => e.miss) ? dropPr(entry, r, GLYPH_NAMES[r.kind]) : ""}</span></li>`,
-          )}${objects.map((m) => html`<li>${glyphIcon("workers", true)}<span class="topo-rn"><span class="t3">class on ${m.worker}</span> ${m.name}</span><span class="topo-envs"><span class="topo-env miss">missing</span>${pr ? dropPr(entry, m, `the class on ${m.worker}`) : ""}</span></li>`)}</ul>`
-        : none("Nothing. A library or a tool."),
-    )}
-    ${section(
-      "Uses",
-      p.uses.length || p.services.length
-        ? html`<p class="topo-chips">${p.uses.map((k) => html`<a class="topo-pchip${warnUse(k) ? " warn" : ""}" href="${atHref(k)}">${named(k)?.entry.repo ?? k}</a>`)}${p.services.map((s) => html`<span class="topo-pchip svc">${s} · service</span>`)}</p>`
-        : none("Nothing."),
-    )}
-    ${section(
-      "Used by",
-      p.usedBy.length ? html`<p class="topo-chips">${p.usedBy.map((k) => html`<a class="topo-pchip" href="${atHref(k)}">${named(k)?.entry.repo ?? k}</a>`)}</p>` : none("No cataloged repo."),
-    )}
-    ${p.looks.length
-      ? section(
-          "Unclaimed, looks like this repo's",
-          html`<ul class="topo-runs">${p.looks.map((k) => {
-            const o = model.off.find((x) => x.key === k);
-            return o?.what === "orphan" ? html`<li>${glyphIcon(glyphKind(o.orphan.kind))}<span class="topo-rn"><span class="t3">${offKind(o)}</span> ${offName(o)}</span><span class="topo-envs"><a href="${atHref(k)}">Claim or delete</a></span></li>` : "";
-          })}</ul>`,
-        )
-      : ""}
-    ${peak.components?.length
-      ? section(
-          "Components",
-          html`<ul class="topo-comps">${peak.components.map(
-            (c) => html`<li><strong>${c.name}</strong> <span class="topo-owns mono sm t3">owns ${c.owns.join(", ")}${c.rules ? html` · rules: ${c.rules}` : ""}</span>${
-              agentable(entry, hosted) ? html`<span class="topo-envs"><a href="${agentHref(entry, focusPrompt(peak, c))}">Focus agent</a></span>` : ""
-            }</li>`,
-          )}</ul>`,
-        )
-      : ""}
-    ${docs.length
-      ? section(
-          "Docs",
-          html`<p class="topo-chips">${docs.map(([key, path]) => {
-            const href = fileHref(entry, path);
-            return href ? html`<a href="${safeUrl(href)}"${newTab(safeUrl(href))} title="${path}">${key}</a>` : html`<span title="${path}">${key}</span>`;
-          })}</p>`,
-        )
-      : ""}
-  `;
+function findingsCell(fs: RepoFinding[]): Html {
+  return fs.length ? html`<span class="topo-sev ${worst(fs)}">${fs.length} ${fs.length === 1 ? "finding" : "findings"}</span>` : html`<span class="topo-sev ok">clear</span>`;
 }
+
+function repoMatch(candidate: string, r: Pick<TopoRepo, "repo" | "full">): boolean {
+  const c = candidate.trim().toLowerCase();
+  if (!c) return false;
+  if (r.full && c.includes("/")) return r.full.toLowerCase() === c;
+  const cShort = c.replace(/^.*\//, "");
+  const rShort = (r.full ?? r.repo).replace(/^.*\//, "").toLowerCase();
+  return cShort === rShort || r.repo.toLowerCase() === cShort;
+}
+
+type PrItem = Extract<Snapshot["prs"], { ok: true }>["value"]["mine"][number];
+type MoveItem = Extract<Snapshot["moves"], { ok: true }>["value"][number];
+
+function openPrsFor(entry: TopoRepo, snapshot?: Snapshot): PrItem[] {
+  if (!snapshot?.prs.ok) return [];
+  const seen = new Set<string>();
+  const out: PrItem[] = [];
+  for (const pr of [...snapshot.prs.value.mine, ...snapshot.prs.value.review]) {
+    if (!repoMatch(pr.repo, entry)) continue;
+    const k = `${pr.repo}#${pr.number}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(pr);
+  }
+  return out;
+}
+
+function movesFor(entry: TopoRepo, snapshot?: Snapshot): MoveItem[] {
+  if (!snapshot?.moves.ok) return [];
+  return [...snapshot.moves.value]
+    .filter((m) => repoMatch(m.repo, entry))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+function lastShippedOf(moves: MoveItem[]): MoveItem | undefined {
+  return moves.find((m) => /release|deploy|merge|push/i.test(`${m.type} ${m.verb}`)) ?? moves[0];
+}
+
+function healthOf(p: Place): { tone: "ok" | "warn" | "bad"; label: string } {
+  if (p.findings.some((f) => f.sev === "bad")) return { tone: "bad", label: "missing" };
+  if (p.findings.length) return { tone: "warn", label: "warn" };
+  return { tone: "ok", label: "ok" };
+}
+
+function sortedDocs(docs: Record<string, string>): [string, string][] {
+  const rank = new Map<string, number>(DOC_ORDER.map((k, i) => [k, i]));
+  return Object.entries(docs)
+    .filter(([, path]) => typeof path === "string" && path.trim())
+    .sort(([a], [b]) => {
+      const ra = rank.get(a.toLowerCase());
+      const rb = rank.get(b.toLowerCase());
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return a.localeCompare(b);
+    });
+}
+
+// ── Off-the-map cards and folding ─────────────────────────────────────────
 
 function offCard(o: Off, model: TopoModel, hosted: boolean, pr?: PrOpts): Html {
   if (o.what === "orphan") {
     const like = o.like ? model.places.find((p) => p.key === o.like) : undefined;
     const kind = CF_NAMES[o.orphan.kind][0];
-    const full = like?.entry.full;
-    // A class goes on the worker entry that names its worker; a pattern or health.workers can't take it.
-    const claimable = !!full && (o.orphan.kind !== "objects" || !!like!.entry.peak.runs?.workers?.some((w) => w.name === o.orphan.worker));
-    const claim = pr && claimable
-      ? Confirm({ kind: PR_KIND, action: "/topo/pr", fields: { what: "claim", repo: full!, kind: o.orphan.kind, name: o.orphan.name, ...(o.orphan.worker ? { worker: o.orphan.worker } : {}) }, label: `PR: claim it in ${like!.entry.repo}`, question: html`Open a PR on ${full} adding <code>${o.orphan.name}</code> to ${o.orphan.kind === "objects" ? html`<code>${o.orphan.worker}</code>'s objects` : html`<code>runs.${o.orphan.kind}</code>`} in ${like!.entry.file}?` })
-      : "";
+    const claim = pr && like ? claimOrphanPr(like.entry, o.orphan) : "";
     return html`
       ${said(pr)}<div class="topo-ch"><h2>${offName(o)}</h2>${Pill({ children: kind })}</div>
       <p class="topo-sub">On Cloudflare, in no peak.yaml</p>
@@ -322,7 +250,7 @@ function offCard(o: Off, model: TopoModel, hosted: boolean, pr?: PrOpts): Html {
         why: `It's on Cloudflare, and no peak.yaml lists it under runs.${like ? ` The name looks like ${like.entry.full ?? like.entry.repo}'s.` : ""}`,
         fix: like ? `Add it under runs in ${like.entry.full ?? like.entry.repo}, or delete it if it's left over.` : "Add it under runs in the repo that deploys it, or delete it if it's left over. A name ending in * claims by prefix.",
       })}
-      <div class="buttons">${like && agentable(like.entry, hosted) ? btn(agentHref(like.entry, claimPrompt(o.orphan, like.entry.file)), `Claim it in ${like.entry.repo}`, true) : ""}${claim}${like ? btn(`/topo?at=${encodeURIComponent(like.key)}`, `Go to ${like.entry.repo}`) : ""}</div>
+      <div class="buttons">${like && agentable(like.entry, hosted) ? btn(agentHref(like.entry, claimPrompt(o.orphan, like.entry.file)), `Claim it in ${like.entry.repo}`, true) : ""}${claim}${like ? btn(appHref(like.entry), `Open ${like.entry.repo}`) : ""}</div>
     `;
   }
   const r = o.repo;
@@ -353,7 +281,7 @@ function startForm(r: Coverage, pr: PrOpts): Html {
   const short = r.repo.replace(/^.*\//, "");
   return section(
     "Or open a PR with a first one",
-    html`<form method="post" action="/topo/pr" class="fields"><input type="hidden" name="what" value="start"><input type="hidden" name="repo" value="${r.full}">
+    html`<form method="post" action="/apps/pr" class="fields"><input type="hidden" name="what" value="start"><input type="hidden" name="repo" value="${r.full}">
       <label class="field"><span class="label">Name</span><input name="name" value="${short}" required maxlength="100"></label>
       <label class="field"><span class="label">Description</span><input name="description" maxlength="300" placeholder="Empty: the README's first paragraph"></label>
       <label class="field"><span class="label">Tier</span><select name="tier"><option>active</option><option>maintained</option><option>scratch</option></select></label>
@@ -363,12 +291,6 @@ function startForm(r: Coverage, pr: PrOpts): Html {
   );
 }
 
-// ── The list ───────────────────────────────────────────────────────────────
-
-function findingsCell(fs: RepoFinding[]): Html {
-  return fs.length ? html`<span class="topo-sev ${worst(fs)}">${fs.length} ${fs.length === 1 ? "finding" : "findings"}</span>` : html`<span class="topo-sev ok">clear</span>`;
-}
-
 /** Names folded by a shared prefix ending in `-`: each name goes under its longest prefix that 3 or more names end up in; the rest stay single. */
 export function foldNames<T>(items: T[], nameOf: (t: T) => string): { prefix?: string; items: T[] }[] {
   const prefixes = (n: string) => [...n.matchAll(/-/g)].map((m) => n.slice(0, m.index! + 1)).filter((p) => p.length > 1 && p.length < n.length);
@@ -376,7 +298,6 @@ export function foldNames<T>(items: T[], nameOf: (t: T) => string): { prefix?: s
   for (const t of items) for (const p of prefixes(nameOf(t))) count.set(p, (count.get(p) ?? 0) + 1);
   const live = new Set([...count].filter(([, n]) => n >= 3).map(([p]) => p));
   const pick = (t: T) => prefixes(nameOf(t)).reverse().find((x) => live.has(x));
-  // A prefix that fewer than 3 names actually land on is dissolved, and its names move to the next shorter one.
   for (let again = true; again; ) {
     again = false;
     const members = new Map<string, number>();
@@ -401,63 +322,33 @@ export function foldNames<T>(items: T[], nameOf: (t: T) => string): { prefix?: s
   return rows;
 }
 
-/** The unclaimed and off-the-map rows, a closed group per kind; shared prefixes fold into one row. */
+/** The unclaimed and uncataloged rows, a closed group per kind; shared prefixes fold into one row. */
 function offGroups(off: Off[], at: string): Html {
   const groups = new Map<string, { label: string; noun: string; offs: Off[] }>();
   for (const o of off) {
-    const [id, label, noun] = o.what === "orphan" ? [`cf:${o.orphan.kind}`, CF_NAMES[o.orphan.kind][1], CF_NAMES[o.orphan.kind][1]] : ["off", "Off the map", "repos"];
+    const [id, label, noun] = o.what === "orphan" ? [`cf:${o.orphan.kind}`, CF_NAMES[o.orphan.kind][1], CF_NAMES[o.orphan.kind][1]] : ["off", "Uncataloged", "repos"];
     const g = groups.get(id) ?? { label, noun, offs: [] };
     g.offs.push(o);
     groups.set(id, g);
   }
-  const link = (o: Off) => html`<a href="${atHref(o.key)}">${offName(o)}</a>`;
+  const link = (o: Off) => html`<a href="${appsAt(o.key)}">${offName(o)}</a>`;
   const cells = (o: Off) =>
     o.what === "orphan"
-      ? html`<td>unclaimed</td><td>${CF_NAMES[o.orphan.kind][0]}</td><td>–</td><td><span class="topo-sev warn">no file claims it</span></td>`
-      : html`<td>off the map</td><td>?</td><td>?</td><td><span class="topo-sev ${o.what === "bare" ? "warn" : "bad"}">${o.what === "bare" ? "no peak.yaml" : "unreadable"}</span></td>`;
+      ? html`<td>unclaimed</td><td>${CF_NAMES[o.orphan.kind][0]}</td><td><span class="topo-sev warn">no file claims it</span></td>`
+      : html`<td>uncataloged</td><td>repo</td><td><span class="topo-sev ${o.what === "bare" ? "warn" : "bad"}">${o.what === "bare" ? "no peak.yaml" : "unreadable"}</span></td>`;
   const rowOf = (o: Off) => html`<tr class="${o.key === at ? "on" : ""}"><th scope="row">${o.what === "orphan" ? html`<code>${link(o)}</code>` : link(o)}</th>${cells(o)}</tr>`;
   return html`${[...groups.values()].map(
     (g) => html`<details class="topo-quiet"${g.offs.some((o) => o.key === at) ? " open" : ""}><summary>${g.label}: ${g.offs.length} ${g.offs[0]!.what === "orphan" ? "unclaimed" : g.offs.length === 1 ? "repo" : g.noun}</summary><div class="topo-tw"><table class="topo-table"><tbody>${foldNames(g.offs, offName).map((r) =>
       r.prefix
-        ? html`<tr><td colspan="5"><details class="topo-quiet"${r.items.some((o) => o.key === at) ? " open" : ""}><summary><code>${r.prefix}*</code> · ${r.items.length} ${g.noun}</summary><p class="topo-chips">${r.items.map((o) => html`<a class="topo-pchip${o.key === at ? " on" : ""}" href="${atHref(o.key)}">${offName(o)}</a>`)}</p></details></td></tr>`
+        ? html`<tr><td colspan="4"><details class="topo-quiet"${r.items.some((o) => o.key === at) ? " open" : ""}><summary><code>${r.prefix}*</code> · ${r.items.length} ${g.noun}</summary><p class="topo-chips">${r.items.map((o) => html`<a class="topo-pchip${o.key === at ? " on" : ""}" href="${appsAt(o.key)}">${offName(o)}</a>`)}</p></details></td></tr>`
         : rowOf(r.items[0]!),
     )}</tbody></table></div></details>`,
   )}`;
 }
 
-function listPanel(model: TopoModel, at: string, folded: Place[]): Html {
-  const shown = model.places.filter((p) => !folded.includes(p));
-  const runs = (p: Place) => Math.max(0, ...["production", ...Object.keys(p.entry.peak.environments ?? {})].map((env) => KINDS.reduce((n, k) => n + (runsIn(p.entry.peak, env)[k]?.length ?? 0), 0)));
-  const row = (key: string, name: Child, tier: Child, n: Child, links: Child, f: Html) =>
-    html`<tr class="${key === at ? "on" : ""}"><th scope="row"><a href="${atHref(key)}">${name}</a></th><td>${tier}</td><td>${n}</td><td>${links}</td><td>${f}</td></tr>`;
-  return Panel({
-    id: "topo-list",
-    title: "All repos",
-    meta: "The same places as a list",
-    flush: true,
-    children: html`<div class="topo-tw"><table class="topo-table"><thead><tr><th scope="col">Repo</th><th scope="col">Tier</th><th scope="col">Runs</th><th scope="col">Uses · used by</th><th scope="col">Findings</th></tr></thead><tbody>
-${shown.map((p) => row(p.key, p.entry.repo, p.entry.peak.tier, runs(p) || "–", `${p.uses.length + p.services.length} · ${p.usedBy.length}`, findingsCell(p.findings)))}
-</tbody></table></div>${offGroups(model.off, at)}${
-      folded.length
-        ? html`<details class="topo-quiet"><summary>${folded.length} quiet repos: no links, no findings</summary><p class="topo-chips">${folded.map((p) => html`<a class="topo-pchip" href="${atHref(p.key)}">${p.entry.repo}</a>`)}</p></details>`
-        : ""
-    }`,
-  });
-}
+// ── Shared notices ────────────────────────────────────────────────────────
 
-// ── The page ───────────────────────────────────────────────────────────────
-
-/** The place picked by `at`, else the one most worth a look: missing things first, then any findings, then the first. */
-function picked(model: TopoModel, at?: string): string {
-  const lower = (at ?? "").toLowerCase();
-  if (lower && model.places.some((p) => p.key === lower)) return lower;
-  const o = at ? model.off.find((x) => x.key === at || x.key === lower) : undefined;
-  if (o) return o.key;
-  const first = model.places.find((p) => p.findings.some((f) => f.sev === "bad")) ?? model.places.find((p) => p.findings.length) ?? model.places[0];
-  return first?.key ?? model.off[0]?.key ?? "";
-}
-
-function notices(o: { hosted: boolean; reads?: { checkouts: boolean; forge: boolean }; unread?: { error?: string; failed: string[] }; drift?: DriftView; rules?: RulesView; map?: { unknown?: string }; unusable: number }): Html[] {
+function notices(o: { hosted: boolean; reads?: { checkouts: boolean; forge: boolean }; unread?: { error?: string; failed: string[] }; drift?: DriftView; rules?: RulesView; unusable: number }): Html[] {
   const out: Html[] = [];
   if (o.reads && !o.reads.checkouts && !o.reads.forge) out.push(Notice({ tone: "warn", children: "Nothing to read: there's no code folder here, and the forge can't read repos' files." }));
   if (o.unread?.error) out.push(Notice({ tone: "warn", children: html`${o.unread.error}. What's shown is from the last read that worked.` }));
@@ -468,7 +359,6 @@ function notices(o: { hosted: boolean; reads?: { checkouts: boolean; forge: bool
   if (d && !d.configured && d.declares) out.push(Notice({ children: html`Set <code>CF_ACCOUNT_ID</code> and <code>CF_API_TOKEN</code> (read-only) in Settings to check what the files declare against Cloudflare.` }));
   if (d?.configured && d.read?.failed.length) {
     const scopes = [...new Set(d.read.failed.flatMap((f) => (f.scope ? [f.scope] : [])))];
-    // A refusal is the token's permissions: say which token, where it lives here, and what to add.
     const fix = scopes.length
       ? html` To fix it, edit the token in <code>CF_API_TOKEN</code> at ${Link(TOKENS_URL, "Cloudflare → API Tokens")} and add ${scopes.map((s, i) => html`${i ? (i === scopes.length - 1 ? " and " : ", ") : ""}<strong>${s}</strong>`)} (Account, Read). Editing keeps the token's value, so nothing here changes.${o.hosted ? html` For a new token instead: <code>wrangler secret put CF_API_TOKEN</code> on this Worker.` : html` For a new token instead: Settings → Topo.`}`
       : "";
@@ -480,67 +370,350 @@ function notices(o: { hosted: boolean; reads?: { checkouts: boolean; forge: bool
   if (o.rules?.unknown.length) {
     out.push(Notice({ tone: "warn", children: html`<code>TOPO_RULES_OFF</code> names ${o.rules.unknown.length === 1 ? "something that isn't a rule" : "things that aren't rules"}: ${o.rules.unknown.join(", ")}. The rules are ${RULES.map((x, i) => html`${i ? ", " : ""}<code>${x.id}</code>`)}.` }));
   }
-  if (o.map?.unknown) out.push(Notice({ tone: "warn", children: html`<code>TOPO_MAP</code> is <code>${o.map.unknown}</code>, which isn't a style, so the map uses lanes. The styles are ${STYLES.map((s, i) => html`${i ? ", " : ""}<code>${s}</code>`)}.` }));
   return out;
 }
 
-/** The page's body; the pack's route puts it in Dovre's shell. */
-export function topoPage(opts: {
+// ── /apps catalog page ────────────────────────────────────────────────────
+
+function filterHref(domain?: string, tier?: string): string {
+  const qs = new URLSearchParams();
+  if (domain) qs.set("domain", domain);
+  if (tier) qs.set("tier", tier);
+  const s = qs.toString();
+  return s ? `/apps?${s}` : "/apps";
+}
+
+function appRow(p: Place, snapshot?: Snapshot, pickedKey?: string): Html {
+  const { entry } = p;
+  const peak = entry.peak;
+  const domain = domainOf(entry);
+  const health = healthOf(p);
+  const prs = openPrsFor(entry, snapshot);
+  const shipped = lastShippedOf(movesFor(entry, snapshot));
+  const glyphs = p.glyphs.slice(0, 6);
+  const runsTitle = p.glyphs.length ? `${p.glyphs.length} deployed ${p.glyphs.length === 1 ? "resource" : "resources"}` : "";
+  return html`<tr class="${pickedKey && p.key === pickedKey ? "on" : ""}">
+    <th scope="row">
+      <a class="topo-appname" href="${appHref(entry)}">${peak.name}</a>
+      <span class="topo-repo mono sm t3">${entry.full ?? entry.repo}</span>
+      ${peak.description ? html`<div class="topo-desc">${clip(peak.description, 110)}</div>` : ""}
+    </th>
+    <td><div class="topo-meta-pills">${domain ? Pill({ children: domain }) : ""}${Pill({ tone: tierTone(peak.tier), children: peak.tier })}</div></td>
+    <td><span class="topo-health"><span class="topo-hdot ${health.tone}" aria-hidden="true"></span>${health.label}</span></td>
+    <td title="${runsTitle}">${glyphs.length ? html`<span class="topo-health">${glyphs.map((g) => glyphIcon(g.kind, g.miss))}${p.glyphs.length > 6 ? html`<span class="topo-cell-sub">+${p.glyphs.length - 6}</span>` : ""}</span>` : html`<span class="t3">–</span>`}</td>
+    <td>${prs.length ? html`<a href="${appHref(entry)}#work">${prs.length}</a>` : html`<span class="t3">–</span>`}</td>
+    <td>${shipped ? html`<span class="topo-cell-sub" title="${shipped.verb}${shipped.title ? ` ${shipped.title}` : ""}">${shipped.at.slice(0, 10)}</span>` : html`<span class="t3">–</span>`}</td>
+    <td>${findingsCell(p.findings)}</td>
+  </tr>`;
+}
+
+function catalogPanel(places: Place[], domains: string[], domainFilter: string, snapshot?: Snapshot, pickedKey?: string): Html {
+  const sortPlaces = (ps: Place[]) => [...ps].sort((a, b) => tierRank(a.entry.peak.tier) - tierRank(b.entry.peak.tier) || a.entry.peak.name.localeCompare(b.entry.peak.name));
+  const grouped = domains.length > 0 && !domainFilter;
+  const body = (() => {
+    if (!places.length) {
+      return html`<div class="topo-drift-clear"><span>No cataloged apps match this filter.</span> <a href="/apps">Show all</a></div>`;
+    }
+    if (!grouped) {
+      return html`<div class="topo-tw"><table class="topo-table"><thead><tr><th scope="col">App</th><th scope="col">Domain · Tier</th><th scope="col">Health</th><th scope="col">Runs</th><th scope="col">Open PRs</th><th scope="col">Last shipped</th><th scope="col">Checks</th></tr></thead><tbody>
+        ${sortPlaces(places).map((p) => appRow(p, snapshot, pickedKey))}
+      </tbody></table></div>`;
+    }
+    const unassigned = places.filter((p) => !domainOf(p.entry));
+    const sections = [
+      ...domains
+        .map((d) => ({ label: d, rows: sortPlaces(places.filter((p) => domainOf(p.entry) === d)) }))
+        .filter((s) => s.rows.length > 0),
+      ...(unassigned.length ? [{ label: "unassigned", rows: sortPlaces(unassigned) }] : []),
+    ];
+    return html`<div class="topo-tw"><table class="topo-table"><thead><tr><th scope="col">App</th><th scope="col">Domain · Tier</th><th scope="col">Health</th><th scope="col">Runs</th><th scope="col">Open PRs</th><th scope="col">Last shipped</th><th scope="col">Checks</th></tr></thead><tbody>
+      ${sections.map((s) => html`<tr class="topo-group"><th colspan="7">${s.label} (${s.rows.length})</th></tr>${s.rows.map((p) => appRow(p, snapshot, pickedKey))}`)}
+    </tbody></table></div>`;
+  })();
+  return Panel({ title: "Catalog", meta: `${places.length} ${places.length === 1 ? "app" : "apps"}`, flush: true, children: body });
+}
+
+function attentionSummary(off: Off[]): string {
+  const problems = off.filter((o) => o.what === "problems").length;
+  const bare = off.filter((o) => o.what === "bare").length;
+  const orphans = off.filter((o) => o.what === "orphan").length;
+  const bits: string[] = [];
+  if (problems) bits.push(`${problems} unreadable peak.yaml`);
+  if (bare) bits.push(`${bare} without peak.yaml`);
+  if (orphans) bits.push(`${orphans} unclaimed on Cloudflare`);
+  return `Needs attention: ${bits.join(" · ")}`;
+}
+
+/** /apps catalog page. */
+export function appsPage(opts: {
   entries: TopoEntry[];
-  /** Its coverage findings (TopoCatalog.coverage). */
   coverage?: Coverage[];
-  /** What the forge couldn't read this time. */
   unread?: { error?: string; failed: string[] };
-  /** What it can read from: checkouts here, the forge. */
   reads?: { checkouts: boolean; forge: boolean };
   hosted?: boolean;
-  /** Drift against Cloudflare. */
   drift?: DriftView;
-  /** Policy and dependency rules. */
   rules?: RulesView;
-  /** The picked place: a repo's `owner/name`, or an off-the-map key. */
   at?: string;
-  /** The TOPO_MAP setting, read. */
-  map?: { style: MapStyle; unknown?: string };
-  /** Fix PRs, when the forge can open them. */
+  domain?: string;
+  tier?: string;
+  snapshot?: Snapshot;
   pr?: PrOpts;
 }): Html {
-  const { entries, coverage = [], unread, reads, hosted = false, drift, rules, map = { style: "lanes" as MapStyle } } = opts;
+  const { entries, coverage = [], unread, reads, hosted = false, drift, rules, snapshot } = opts;
   const model = topoModel({ entries, coverage, findings: rules?.findings, drift: drift?.drift });
-  const at = picked(model, opts.at);
-  const pic = map.style === "off" || !model.places.length ? undefined : drawMap(model, map.style, at);
+
+  const domains = [...new Set(model.places.map((p) => domainOf(p.entry)).filter((d): d is string => !!d))].sort();
+  const hasUnassigned = domains.length > 0 && model.places.some((p) => !domainOf(p.entry));
+  const tiers = [...new Set(model.places.map((p) => p.entry.peak.tier.toLowerCase()))].sort((a, b) => tierRank(a) - tierRank(b) || a.localeCompare(b));
+
+  const domainFilter = (opts.domain ?? "").trim().toLowerCase();
+  const tierFilter = (opts.tier ?? "").trim().toLowerCase();
+  const filteredPlaces = model.places.filter((p) => {
+    const dom = (domainOf(p.entry) ?? "").toLowerCase();
+    if (domainFilter === NONE_DOMAIN && dom) return false;
+    if (domainFilter && domainFilter !== NONE_DOMAIN && dom !== domainFilter) return false;
+    if (tierFilter && p.entry.peak.tier.toLowerCase() !== tierFilter) return false;
+    return true;
+  });
+
+  const atRaw = opts.at ?? "";
+  const atLower = atRaw.toLowerCase();
+  const off = model.off.find((o) => o.key === atRaw || o.key === atLower);
+  const pickedKey = !off && atLower ? model.places.find((p) => p.key === atLower)?.key : undefined;
 
   const bad = model.places.reduce((n, p) => n + p.findings.filter((f) => f.sev === "bad").length, 0);
   const warn = model.places.reduce((n, p) => n + p.findings.filter((f) => f.sev === "warn").length, 0) + model.off.length;
   const clear = drift?.configured && drift.drift && !drift.drift.missing.length && !drift.drift.orphans.length;
-  const sub = `${entries.length} cataloged ${entries.length === 1 ? "repo" : "repos"}${bad ? ` · ${bad} missing on Cloudflare` : ""}${warn ? ` · ${warn} to look at` : ""}${clear ? " · Cloudflare matches the files" : ""}. What each repo is, what it uses, and what's out of line.`;
+  const sub = `${entries.length} cataloged ${entries.length === 1 ? "app" : "apps"}${domains.length ? ` · ${domains.length} ${domains.length === 1 ? "domain" : "domains"}` : ""}${bad ? ` · ${bad} missing on Cloudflare` : ""}${warn ? ` · ${warn} to look at` : ""}${clear ? " · Cloudflare matches the files" : ""}.`;
 
-  const place = model.places.find((p) => p.key === at);
-  const off = place ? undefined : model.off.find((o) => o.key === at);
-  const card = place ? repoCard(place, model, hosted, opts.pr) : off ? offCard(off, model, hosted, opts.pr) : "";
-  const list = listPanel(model, at, pic?.folded ?? []);
+  const filterBar =
+    domains.length > 0 || tiers.length > 1
+      ? html`<div class="topo-filters" aria-label="Filter apps">
+          ${domains.length
+            ? html`<div class="topo-fgroup">
+                <span class="topo-flabel">Domain</span>
+                <a class="topo-pchip${!domainFilter ? " on" : ""}" href="${filterHref(undefined, tierFilter || undefined)}">All</a>
+                ${domains.map((d) => html`<a class="topo-pchip${domainFilter === d ? " on" : ""}" href="${filterHref(d, tierFilter || undefined)}">${d}</a>`)}
+                ${hasUnassigned ? html`<a class="topo-pchip${domainFilter === NONE_DOMAIN ? " on" : ""}" href="${filterHref(NONE_DOMAIN, tierFilter || undefined)}">Unassigned</a>` : ""}
+              </div>`
+            : ""}
+          ${tiers.length > 1
+            ? html`<div class="topo-fgroup">
+                <span class="topo-flabel">Tier</span>
+                <a class="topo-pchip${!tierFilter ? " on" : ""}" href="${filterHref(domainFilter || undefined, undefined)}">All</a>
+                ${tiers.map((t) => html`<a class="topo-pchip${tierFilter === t ? " on" : ""}" href="${filterHref(domainFilter || undefined, t)}">${t}</a>`)}
+              </div>`
+            : ""}
+        </div>`
+      : "";
 
   return html`
     ${PageHeader({
-      title: "Topo",
+      title: "Apps",
       sub,
       actions: html`
-        <a class="btn" href="/topo?refresh=1">Rescan</a>
+        <a class="btn" href="/apps?refresh=1">Rescan</a>
         <a class="btn primary" href="/agents/new">New agent session</a>
       `,
     })}
     <div data-live id="topo">
-      ${notices({ hosted, reads, unread, drift, rules, map, unusable: coverage.filter((f) => f.kind === "problems").length })}
+      ${notices({ hosted, reads, unread, drift, rules, unusable: coverage.filter((f) => f.kind === "problems").length })}
+      ${said(off ? undefined : opts.pr)}
+      ${off ? html`<div class="topo-card">${offCard(off, model, hosted, opts.pr)}</div>` : ""}
       ${!model.places.length && !model.off.length
-        ? Empty({ title: "No repos yet", children: html`<p>Topo draws a repo once it has a peak.yaml (the format: ${Link(SPEC_URL, "peak.yaml spec")}).</p>` })
-        : html`<div class="topo-wrap">
-            <section class="topo-main" aria-label="${pic ? "Map" : "Repos"}">${pic ? html`${mapSvg(pic, at, model.places.length, bad + warn)}${phoneBands(model, at)}${legend(map.style)}` : list}</section>
-            ${card ? html`<aside class="topo-card" id="topo-card" aria-label="Picked">${card}</aside>` : ""}
-          </div>
-          ${pic ? list : ""}`}
+        ? Empty({ title: "No apps yet", children: html`<p>Topo catalogs an app once its repo has a peak.yaml (the format: ${Link(SPEC_URL, "peak.yaml spec")}).</p>` })
+        : html`${model.places.length ? html`${filterBar}${catalogPanel(filteredPlaces, domains, domainFilter, snapshot, pickedKey)}` : ""}${
+            model.off.length
+              ? html`<details class="topo-attention"${off ? " open" : ""}><summary>${attentionSummary(model.off)}</summary><div class="topo-attention-body">${offGroups(model.off, off?.key ?? "")}</div></details>`
+              : ""
+          }`}
     </div>
   `;
 }
+
+// ── /apps/:id App Dossier page ────────────────────────────────────────────
+
+/** /apps/:id App Dossier page: summary header, topo/app-* host slots, architecture, and quiet drift/rules. */
+export function dossierPage(opts: {
+  entry: TopoEntry;
+  place: Place;
+  model: TopoModel;
+  hosted: boolean;
+  slots: AppSlots;
+  snapshot?: Snapshot;
+  unread?: { error?: string; failed: string[] };
+  drift?: DriftView;
+  rules?: RulesView;
+  unusable?: number;
+  pr?: PrOpts;
+}): Html {
+  const { entry, place, model, hosted, slots, snapshot, pr } = opts;
+  const peak = entry.peak;
+  const domain = domainOf(entry);
+  const health = healthOf(place);
+  const runs = runsOf(place);
+  const objects = place.missing.filter((m) => m.kind === "objects");
+  const docs = sortedDocs(peak.docs ?? {});
+  const prs = openPrsFor(entry, snapshot);
+  const moves = movesFor(entry, snapshot).slice(0, 5);
+  const named = (key: string) => model.places.find((x) => x.key === key);
+  const warnUse = (k: string) => place.findings.some((f) => f.uses && f.uses.toLowerCase() === (named(k)?.entry.full ?? "").toLowerCase());
+  const envs = ["production", ...Object.keys(peak.environments ?? {}).filter((e) => e !== "production")];
+
+  const hasStatus = slots.status.length > 0 || runs.length > 0 || (peak.health?.workers?.length ?? 0) > 0 || (peak.health?.links?.length ?? 0) > 0 || envs.length > 1;
+  const hasWork = slots.work.length > 0 || prs.length > 0;
+  const hasActivity = slots.activity.length > 0 || moves.length > 0;
+  const showGrid = hasStatus || hasWork || hasActivity;
+
+  const driftCount = place.findings.length + place.looks.length + slots.checks.length;
+  const driftBad = place.findings.some((f) => f.sev === "bad");
+
+  return html`
+    <p class="topo-crumb"><a href="/apps">← Apps</a></p>
+    <div data-live id="topo">
+      ${notices({ hosted, unread: opts.unread, drift: opts.drift, rules: opts.rules, unusable: opts.unusable ?? 0 })}
+      ${said(pr)}
+      <section class="topo-head" aria-label="App summary">
+        <div class="topo-ch">
+          <span class="topo-hdot ${health.tone}" aria-hidden="true"></span>
+          <h2>${peak.name}</h2>
+          ${domain ? Pill({ tone: "accent", children: domain }) : ""}
+          ${Pill({ tone: tierTone(peak.tier), children: peak.tier })}
+        </div>
+        <p class="topo-sub">${entry.full ?? entry.repo} · owner ${peak.owner ?? "none"}${peak.provider ? ` · ${peak.provider}` : ""}</p>
+        ${peak.description ? html`<p class="topo-about">${peak.description}</p>` : ""}
+        ${repoLinks(entry, hosted)}
+      </section>
+
+      ${showGrid
+        ? html`<div class="topo-dossier">
+            ${hasStatus
+              ? html`<section class="topo-slot" id="status" aria-label="Status">
+                  <h3 class="topo-slot-head">Status</h3>
+                  <div class="topo-slot-body">
+                    <p class="topo-sub"><span class="topo-sev ${health.tone}">${health.label}</span> · ${runs.length} ${runs.length === 1 ? "run" : "runs"} · ${envs.join(", ")}</p>
+                    ${slots.status.map((x) => html`<div class="topo-slot-body">${x}</div>`)}
+                  </div>
+                </section>`
+              : ""}
+            ${hasWork
+              ? html`<section class="topo-slot" id="work" aria-label="Work">
+                  <h3 class="topo-slot-head">Work &amp; PRs</h3>
+                  <div class="topo-slot-body">
+                    ${slots.work.map((x) => html`<div class="topo-slot-body">${x}</div>`)}
+                    ${prs.length
+                      ? html`<ul class="topo-prs">${prs.map(
+                          (p) => html`<li><a href="${safeUrl(p.url)}"${newTab(safeUrl(p.url))}>#${p.number} ${p.title}</a>${p.draft ? html` ${Pill({ children: "draft" })}` : ""}${p.review ? html` <span class="t3 sm">${p.review.toLowerCase().replace(/_/g, " ")}</span>` : ""}</li>`,
+                        )}</ul>`
+                      : ""}
+                  </div>
+                </section>`
+              : ""}
+            ${hasActivity
+              ? html`<section class="topo-slot" id="activity" aria-label="Activity">
+                  <h3 class="topo-slot-head">Activity</h3>
+                  <div class="topo-slot-body">
+                    ${slots.activity.map((x) => html`<div class="topo-slot-body">${x}</div>`)}
+                    ${moves.length
+                      ? html`<ul class="topo-moves">${moves.map(
+                          (m) => html`<li><span class="t3 sm">${m.at.slice(0, 10)}</span> ${Link(m.url, `${m.verb}${m.title ? ` ${m.title}` : ""}`)}</li>`,
+                        )}</ul>`
+                      : ""}
+                  </div>
+                </section>`
+              : ""}
+          </div>`
+        : ""}
+
+      <div class="topo-arch">
+        <div class="topo-panel">
+          ${section(
+            "Docs",
+            docs.length
+              ? html`<p class="topo-chips">${docs.map(([key, path]) => {
+                  const href = fileHref(entry, path);
+                  return href ? html`<a class="topo-pchip" href="${safeUrl(href)}"${newTab(safeUrl(href))} title="${path}">${key}</a>` : html`<span class="topo-pchip" title="${path}">${key}</span>`;
+                })}</p>`
+              : none("No docs listed in peak.yaml."),
+          )}
+          ${section(
+            "Components & ownership",
+            peak.components?.length
+              ? html`<ul class="topo-comps">${peak.components.map((c) => {
+                  const rulesHref = c.rules ? fileHref(entry, c.rules) : undefined;
+                  return html`<li><strong>${c.name}</strong> <span class="topo-owns mono sm t3">owns ${c.owns.join(", ")}${c.owner ? ` · owner ${c.owner}` : ""}${c.rules ? html` · rules: ${rulesHref ? html`<a href="${safeUrl(rulesHref)}"${newTab(safeUrl(rulesHref))}>${c.rules}</a>` : c.rules}` : ""}</span>${
+                    agentable(entry, hosted) ? html`<span class="topo-envs"><a href="${agentHref(entry, focusPrompt(peak, c))}">Focus agent</a></span>` : ""
+                  }</li>`;
+                })}</ul>`
+              : none("No components declared."),
+          )}
+        </div>
+
+        <div class="topo-panel">
+          ${section(
+            "Runs & environments",
+            runs.length || objects.length
+              ? html`<ul class="topo-runs">${runs.map(
+                  (r) => html`<li>${glyphIcon(r.kind, r.envs.some((e) => e.miss))}<span class="topo-rn"><span class="t3">${GLYPH_NAMES[r.kind]}</span> ${r.name}</span><span class="topo-envs">${r.envs.map(
+                    (e) => html`<span class="topo-env${e.miss ? " miss" : ""}">${e.env}${e.miss ? ": missing" : ""}</span>`,
+                  )}${pr && r.envs.some((e) => e.miss) ? dropPr(entry, r, GLYPH_NAMES[r.kind]) : ""}</span></li>`,
+                )}${objects.map((m) => html`<li>${glyphIcon("workers", true)}<span class="topo-rn"><span class="t3">class on ${m.worker}</span> ${m.name}</span><span class="topo-envs"><span class="topo-env miss">missing</span>${pr ? dropPr(entry, m, `the class on ${m.worker}`) : ""}</span></li>`)}</ul>`
+              : none("Nothing deployed. A library or tool."),
+          )}
+          ${section(
+            "Uses",
+            place.uses.length || place.services.length
+              ? html`<p class="topo-chips">${place.uses.map((k) => {
+                  const target = named(k);
+                  return html`<a class="topo-pchip${warnUse(k) ? " warn" : ""}" href="${target ? appHref(target.entry) : appsAt(k)}">${target?.entry.repo ?? k}</a>`;
+                })}${place.services.map((s) => html`<span class="topo-pchip svc">${s} · service</span>`)}</p>`
+              : none("Nothing."),
+          )}
+          ${section(
+            "Used by",
+            place.usedBy.length
+              ? html`<p class="topo-chips">${place.usedBy.map((k) => {
+                  const target = named(k);
+                  return html`<a class="topo-pchip" href="${target ? appHref(target.entry) : appsAt(k)}">${target?.entry.repo ?? k}</a>`;
+                })}</p>`
+              : none("No cataloged repo."),
+          )}
+        </div>
+      </div>
+
+      ${driftCount === 0
+        ? html`<div class="topo-drift"><div class="topo-drift-clear"><span>Drift &amp; rules</span><span class="topo-sev ok">clear</span></div></div>`
+        : html`<details class="topo-drift"${driftBad || pr?.said || slots.checks.length ? " open" : ""}>
+            <summary><span>Drift &amp; rules</span><span class="topo-sev ${driftBad ? "bad" : "warn"}">${driftCount} ${driftCount === 1 ? "item" : "items"}</span></summary>
+            <div class="topo-drift-body">
+              ${place.findings.map(findingBox)}
+              ${slots.checks.map((x) => html`<div class="topo-slot-body">${x}</div>`)}
+              ${place.looks.length
+                ? section(
+                    "Unclaimed, looks like this repo's",
+                    html`<ul class="topo-runs">${place.looks.map((k) => {
+                      const o = model.off.find((x) => x.key === k);
+                      if (o?.what !== "orphan") return "";
+                      return html`<li>${glyphIcon(glyphKind(o.orphan.kind))}<span class="topo-rn"><span class="t3">${offKind(o)}</span> ${offName(o)}</span><span class="topo-envs"><a href="${appsAt(k)}">Claim or delete</a>${pr ? claimOrphanPr(entry, o.orphan) : ""}</span></li>`;
+                    })}</ul>`,
+                  )
+                : ""}
+              <div class="buttons">${place.findings.length && agentable(entry, hosted) ? btn(agentHref(entry, findingsPrompt(entry.file, place.findings)), "Fix with an agent", true, "Start an agent session that fixes them") : ""}</div>
+            </div>
+          </details>`}
+    </div>
+  `;
+}
+
+/** 404 body rendered when `/apps/:id` names an unknown app. */
+export function notFoundAppPage(id: string): Html {
+  return html`
+    <p class="topo-crumb"><a href="/apps">← Apps</a></p>
+    ${Empty({ title: `Unknown app: ${id}`, children: html`<p>No cataloged repo matches <code>${id}</code>. ${Link("/apps", "Back to Apps")}</p>` })}
+  `;
+}
+
+// ── Agent prompts, core slots, and Bino lines ──────────────────────────────
 
 /** A place's findings, for an agent: each with its fix, and the check to run after. */
 export const findingsPrompt = (file: string, fs: RepoFinding[]) =>
@@ -550,7 +723,6 @@ export const findingsPrompt = (file: string, fs: RepoFinding[]) =>
 export const claimPrompt = (o: Orphan, file: string) =>
   `The ${CF_NAMES[o.kind][0]} ${o.worker ? `${o.worker}/` : ""}${o.name} is on Cloudflare and no peak.yaml claims it; its name looks like this repo's. If this repo deploys it, add it under runs in ${file} (the format: ${SPEC_URL}), then run \`${CHECK}\`. If it doesn't, say so and stop.`;
 
-/** The prompt that focuses an agent on one component. */
 const CHECK = "npx github:bergaaberg/peak check";
 
 /** For a checkout without a peak.yaml (#140): the agent drafts one from what the repo says about itself. */
@@ -611,10 +783,13 @@ export function projectsPanel(entries: TopoEntry[], hosted = false): Html | "" {
 export function binoLines(entries: TopoEntry[], max = 1400): string {
   const out: string[] = [];
   let used = 0;
-  for (const [i, { repo, peak }] of entries.entries()) {
+  for (const [i, e] of entries.entries()) {
+    const { repo, peak } = e;
+    const dom = domainOf(e);
     const comps = peak.components?.length ? ` Components: ${peak.components.slice(0, 6).map((c) => `${c.name} (${c.owns.join(", ")})`).join("; ")}${peak.components.length > 6 ? ` (and ${peak.components.length - 6} more)` : ""}.` : "";
     const docs = Object.entries(peak.docs ?? {}).slice(0, 6).map(([k, p]) => `${k}: ${p}`).join(", ");
-    const l = `- ${repo}${peak.tier ? ` [${peak.tier}]` : ""}: ${(peak.description ?? peak.name).replace(/\s+/g, " ").slice(0, 100)}.${comps}${docs ? ` Docs: ${docs}.` : ""}`.slice(0, 400);
+    const tag = [dom, peak.tier].filter(Boolean).join(" · ");
+    const l = `- ${repo}${tag ? ` [${tag}]` : ""}: ${(peak.description ?? peak.name).replace(/\s+/g, " ").slice(0, 100)}.${comps}${docs ? ` Docs: ${docs}.` : ""}`.slice(0, 400);
     if (used + l.length > max) {
       out.push(`- (and ${entries.length - i} more cataloged repositories)`);
       break;

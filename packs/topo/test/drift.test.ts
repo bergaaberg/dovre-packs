@@ -7,9 +7,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parsePeak } from "@bergaaberg/peak";
 import yaml from "yaml";
-import { CloudInventory, type CloudRead, createTopoPack, drift } from "../index.ts";
+import { CloudInventory, type CloudRead, createTopoPack, drift, topoModel } from "../index.ts";
 import { claimer, declaresCloudflare } from "../drift.ts";
-import { driftLines, topoPage } from "../view.ts";
+import { appsPage, dossierPage, driftLines } from "../view.ts";
 import type { TopoEntry } from "../scan.ts";
 import { HOSTILE as H, assertInert, packApp, testContext } from "dovre/pack-testing.ts";
 
@@ -182,45 +182,48 @@ runs:
   assert.deepEqual(drift([e], read({ workers: ["rooms-api"] })).missing, [], "classes aren't judged when they couldn't be read");
 });
 
-test("topoPage: what's missing on Cloudflare on its repo, unclaimed things off the map, the settings hint, what Cloudflare couldn't read, and all clear", () => {
+test("appsPage & dossierPage: what's missing on Cloudflare, unclaimed things, the settings hint, what Cloudflare couldn't read, and all clear", () => {
   const e = entry("skribb", "name: Skribb\nruns:\n  workers: [skribb-web]\n");
   const r = read({ workers: ["loose-a", "skribb-old"] }, { "loose-a": ["X"] }, [{ what: "buckets", why: "HTTP 403: Authentication error" }]);
   const view = { configured: true, read: r, drift: drift([e], r), declares: true };
-  const out = String(topoPage({ entries: [e], drift: view }));
-  assert.match(out, /<rect class="topo-badge bad"[^>]*><\/rect><text class="topo-bt"[^>]*>1<\/text>/, "a badge on the place");
-  assert.match(out, /<rect class="topo-g miss"/, "the worker's mark is drawn missing");
-  assert.match(out, /Declares worker skribb-web for production, but Cloudflare has none\./);
-  assert.match(out, /<span class="topo-env miss">production: missing<\/span>/);
-  assert.match(out, /href="https:\/\/github\.com\/acme\/skribb\/blob\/HEAD\/peak\.yaml"/);
-  assert.match(out, /1 missing on Cloudflare · 2 to look at/);
-  assert.match(out, /href="\/topo\?at=cf%3Aworkers%3Aloose-a"/, "unclaimed things are off the map");
-  assert.match(out, /Unclaimed, looks like this repo(&#39;|')s[\s\S]*skribb-old/, "a look-alike is named on its repo's card");
-  assert.match(out, /class="topo-hint hot" d="M/, "with a dotted line to it, lit while its repo is picked");
-  assert.match(out, /aren(&#39;|')t checked: R2 buckets \(HTTP 403: Authentication error\)/);
-  assert.doesNotMatch(out, /some unclaimed things may be theirs/);
+  const cat = String(appsPage({ entries: [e], drift: view }));
+  assert.match(cat, /1 missing on Cloudflare · 2 to look at/);
+  assert.match(cat, /href="\/apps\?at=cf%3Aworkers%3Aloose-a"/, "unclaimed things are under Needs attention");
+  assert.match(cat, /aren(&#39;|')t checked: R2 buckets \(HTTP 403: Authentication error\)/);
+  assert.doesNotMatch(cat, /some unclaimed things may be theirs/);
 
-  const orphan = String(topoPage({ entries: [e], drift: view, at: "cf:workers:skribb-old" }));
+  const model = topoModel({ entries: [e], drift: view.drift });
+  const dossier = String(dossierPage({ entry: e, place: model.places[0]!, model, hosted: false, slots: { status: [], work: [], activity: [], checks: [] }, drift: view }));
+  assert.match(dossier, /<svg class="topo-gi"[^>]*><rect class="topo-g miss"/, "the worker's mark is drawn missing");
+  assert.match(dossier, /Declares worker skribb-web for production, but Cloudflare has none\./);
+  assert.match(dossier, /<span class="topo-env miss">production: missing<\/span>/);
+  assert.match(dossier, /href="https:\/\/github\.com\/acme\/skribb\/blob\/HEAD\/peak\.yaml"/);
+  assert.match(dossier, /Unclaimed, looks like this repo(&#39;|')s[\s\S]*skribb-old/, "a look-alike is named on its Dossier");
+
+  const orphan = String(appsPage({ entries: [e], drift: view, at: "cf:workers:skribb-old" }));
   assert.match(orphan, /On Cloudflare, in no peak\.yaml/);
   assert.match(orphan, /The name looks like acme\/skribb(&#39;|')s\./);
-  assert.match(orphan, /href="\/topo\?at=acme%2Fskribb"[^>]*>Go to skribb/);
+  assert.match(orphan, /href="\/apps\/skribb"[^>]*>Open skribb/);
 
-  const withBad = String(topoPage({ entries: [e], coverage: [{ repo: "bad", kind: "problems", file: "peak.yaml", lines: ["name is required."] }], drift: view }));
+  const withBad = String(appsPage({ entries: [e], coverage: [{ repo: "bad", kind: "problems", file: "peak.yaml", lines: ["name is required."] }], drift: view }));
   assert.match(withBad, /One file has problems, so what it claims isn(&#39;|')t counted: some unclaimed things may be theirs\./);
 
-  assert.match(String(topoPage({ entries: [e], drift: { configured: false, declares: true } })), /Set <code>CF_ACCOUNT_ID<\/code>/);
-  assert.doesNotMatch(String(topoPage({ entries: [], drift: { configured: false, declares: false } })), /CF_ACCOUNT_ID/, "no hint when no file declares Cloudflare runs");
+  assert.match(String(appsPage({ entries: [e], drift: { configured: false, declares: true } })), /Set <code>CF_ACCOUNT_ID<\/code>/);
+  assert.doesNotMatch(String(appsPage({ entries: [], drift: { configured: false, declares: false } })), /CF_ACCOUNT_ID/, "no hint when no file declares Cloudflare runs");
   const fine = read({ workers: ["skribb-web"] });
-  const clear = String(topoPage({ entries: [e], drift: { configured: true, read: fine, drift: drift([e], fine), declares: true } }));
+  const clear = String(appsPage({ entries: [e], drift: { configured: true, read: fine, drift: drift([e], fine), declares: true } }));
   assert.match(clear, /Cloudflare matches the files/);
-  assert.doesNotMatch(clear, /topo-badge/);
 });
 
-test("topoPage: hostile names in drift stay inert", () => {
+test("appsPage & dossierPage: hostile names in drift stay inert", () => {
   const e = entry(H.replace(/\s/g, ""), `name: x\nruns:\n  workers:\n    - name: ${JSON.stringify(H)}\n      objects: [Gone]\n`);
   const r = read({ workers: [H, `${H}2`] }, { [H]: [H, `${H}b`] }, [{ what: "queues", why: H }]);
   const d = drift([e], r);
   assert.ok(d.missing.length && d.orphans.length);
-  assertInert("topo drift", String(topoPage({ entries: [e], drift: { configured: true, read: r, drift: d, declares: true } })));
+  const view = { configured: true, read: r, drift: d, declares: true };
+  assertInert("apps drift", String(appsPage({ entries: [e], drift: view })));
+  const model = topoModel({ entries: [e], drift: d });
+  assertInert("dossier drift", String(dossierPage({ entry: e, place: model.places[0]!, model, hosted: false, slots: { status: [], work: [], activity: [], checks: [] }, drift: view })));
 });
 
 test("driftLines: missing then orphans, within the limit", () => {
@@ -234,23 +237,24 @@ test("driftLines: missing then orphans, within the limit", () => {
   assert.equal(driftLines({ missing: [], orphans: [] }), "");
 });
 
-test("/topo hosted with Cloudflare set: reads the inventory and shows drift; Bino hears it first", async () => {
+test("/apps & /apps/:id hosted with Cloudflare set: reads the inventory and shows drift; Bino hears it first", async () => {
   const pack = createTopoPack({ cloud: new CloudInventory({ env: () => ({ account: "acc", token: "tok" }), fetchFn: fakeCf({ scripts: ["quill-web", "stray"] }) }) });
   const { get } = packApp([pack], {
     hosted: true,
     forge: { id: "github", name: "GitHub", can: [], host: "github.com", repos: async () => ["ACME/quill"], file: async (repo, path) => (repo === "ACME/quill" && path === "peak.yaml" ? "name: Quill\nruns:\n  workers: [quill-web, quill-api]\n" : undefined) },
   });
-  const text = await (await get("/topo")).text();
+  const catalog = await (await get("/apps")).text();
+  assert.match(catalog, /href="\/apps\?at=cf%3Aworkers%3Astray"/);
+  const text = await (await get("/apps/quill")).text();
   assert.match(text, /Declares worker quill-api for production, but Cloudflare has none\./);
-  assert.match(text, /href="\/topo\?at=cf%3Aworkers%3Astray"/);
   const bino = String(pack.bino!(testContext({ hosted: true })));
   assert.match(bino, /^Drift against Cloudflare:\n- missing: quill declares worker quill-api/);
   assert.match(bino, /Quill/, "then the repos");
   const ctx = testContext({ hosted: true });
   assert.deepEqual(pack.needs!(ctx).map((n) => [n.key, n.href, n.ring]), [
-    ["missing acme/quill workers quill-api", "/topo?at=acme%2Fquill", "topo-drift"],
-    ["orphan cf:workers:stray", "/topo?at=cf%3Aworkers%3Astray", "topo-drift"],
+    ["missing acme/quill workers quill-api", "/apps/quill", "topo-drift"],
+    ["orphan cf:workers:stray", "/apps?at=cf%3Aworkers%3Astray", "topo-drift"],
   ]);
   assert.deepEqual(pack.manifest.rings, [{ kind: "topo-drift", label: "Topo finds drift", hint: "Something a peak.yaml declares isn't on Cloudflare, or something there is in no peak.yaml", off: true }], "drift rings only once I switch it on");
-  assert.deepEqual(pack.brief!(ctx), [{ text: "quill", href: "/topo?at=acme%2Fquill", tone: "bad" }, " is out of line on Topo", ", and ", { text: "1 thing on Cloudflare", href: "/topo", tone: "warn" }, " no peak.yaml claims."]);
+  assert.deepEqual(pack.brief!(ctx), [{ text: "quill", href: "/apps/quill", tone: "bad" }, " is out of line on Topo", ", and ", { text: "1 thing on Cloudflare", href: "/apps", tone: "warn" }, " no peak.yaml claims."]);
 });

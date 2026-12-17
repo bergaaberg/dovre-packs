@@ -96,7 +96,7 @@ export class ForgeCatalog {
           const text = await file(full, name);
           if (text === undefined) continue;
           const r = parseText(text);
-          if ("peak" in r) out.entries.push({ ...where, peak: r.peak, file: name, warnings: r.warnings });
+          if ("peak" in r) out.entries.push({ ...where, peak: r.peak, ...(r.domain ? { domain: r.domain } : {}), file: name, warnings: r.warnings });
           else out.problems.push({ ...where, file: name, problems: r.problems });
           return;
         }
@@ -132,7 +132,7 @@ export class ForgeCatalog {
         continue;
       }
       const r = parseText(files[name]!);
-      if ("peak" in r) out.entries.push({ ...where, peak: r.peak, file: name, warnings: r.warnings });
+      if ("peak" in r) out.entries.push({ ...where, peak: r.peak, ...(r.domain ? { domain: r.domain } : {}), file: name, warnings: r.warnings });
       else out.problems.push({ ...where, file: name, problems: r.problems });
     }
     return (this.last = out);
