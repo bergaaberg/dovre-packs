@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bergaaberg/peak/main/peak.schema.json
+name: Dovre Packs
+description: Shared pack catalog for Dovre (Tasks, Topo, Code Review, Markdown, JSON, themes, integrations).
+tier: active
+domain: platform
+owner: "@bergaaberg"
+components:
+  - name: topo
+    owns: [packs/topo/]
+  - name: tasks
+    owns: [packs/tasks/]
+  - name: viewers
+    owns: [packs/markdown/, packs/json/, packs/code-review/, packs/themes/, packs/avatar/]
+  - name: integrations
+    owns: [packs/gitlab/, packs/linear/, packs/jira/, packs/slack/, packs/cf-health/, packs/otel/, packs/kafka/, packs/pubsub/, packs/service-bus/]
+docs:
+  readme: README.md
+  contributing: CONTRIBUTING.md
+uses:
+  - repo: bergaaberg/dovre
+    why: pack API contract
+  - repo: bergaaberg/peak
+    why: peak.yaml parser for Topo
