@@ -987,3 +987,47 @@ test("Start agent: a private task stays its maker's; a PR that isn't https is ne
   const tools = Object.fromEntries(pack.tools!(ctx).map((x) => [x.name, x]));
   assert.equal((await tools.claim!.run({ id: label(t.id, t.kind) }, ctx, { run: "r", repo: "web", cwd: "/x" })).error, true);
 });
+
+test("Flow (0.8.0): every task by stage with its agent and PR, rows open beside the board, a ready row with a repo starts an agent in one form; hostile titles stay text", async () => {
+  const pack = createTasksPack();
+  const app = packApp([agentsStub, pack]);
+  await app.post("/tasks", { q: `${HOSTILE} handed back one` });
+  await app.post("/tasks", { q: "ready with a repo tomorrow" });
+  await app.post("/tasks", { q: "no repo yet tomorrow" });
+  await app.post("/tasks", { q: "an inbox thought" });
+  // T-1 runs and hands back; T-2 gets a repo.
+  assert.equal((await app.post("/tasks/T-1/start", { repo: "acme/web" })).status, 303);
+  const ctx = testContext({ db: app.db.DB, env: { TZ_NAME: "UTC" } });
+  const tools = Object.fromEntries(pack.tools!(ctx).map((t) => [t.name, t]));
+  const call = { run: "run-7", repo: "web", cwd: "/code/web" };
+  assert.ok(!(await tools.claim!.run({ id: "T-1", agent: "claude" }, ctx, call)).error);
+  assert.ok(!(await tools.handoff!.run({ id: "T-1", summary: "done", pr: "https://github.com/acme/web/pull/12", status: "next" }, ctx, call)).error);
+  const t2 = pack.kept().find((t) => t.id === 2)!;
+  await updateTask(app.db.DB, t2, { repo: "acme/api" }, "", Date.now());
+  await app.get("/tasks"); // memory again
+
+  const res = await app.get("/tasks/flow");
+  assert.equal(res.status, 200);
+  const page = await res.text();
+  assertInert("Flow", page);
+  assert.doesNotMatch(page, /<script>alert/);
+  assert.match(page, /<div data-live id="tasks-flow" data-peek>/);
+  const rowOf = (id: number) => page.slice(page.indexOf(`<tr id="flow-${id}"`), page.indexOf("</tr>", page.indexOf(`<tr id="flow-${id}"`)));
+  assert.match(rowOf(1), /is-review/);
+  assert.match(rowOf(1), /<a class="name" href="\/tasks\/T-1">/);
+  assert.match(rowOf(1), /href="https:\/\/github\.com\/acme\/web\/pull\/12" target="_blank" rel="noopener noreferrer">#12 ↗/);
+  assert.match(rowOf(1), /href="\/agents\/r\/run-7"/);
+  assert.match(rowOf(2), /is-ready/);
+  assert.match(rowOf(2), /<form method="post" action="\/tasks\/T-2\/start" class="tasks-flow-start"><input type="hidden" name="repo" value="acme\/api">/);
+  assert.match(rowOf(3), /<a class="btn sm ghost" href="\/tasks\/T-3" data-peek-link/, "no repo: its page asks for one");
+  assert.match(rowOf(4), /is-inbox/);
+  assert.ok(page.indexOf('id="flow-1"') < page.indexOf('id="flow-2"'), "review before ready");
+
+  // One stage; an unknown one is all open.
+  const review = await (await app.get("/tasks/flow?stage=review")).text();
+  assert.match(review, /id="flow-1"/);
+  assert.doesNotMatch(review, /id="flow-2"/);
+  assert.match(await (await app.get("/tasks/flow?stage=<x>")).text(), /id="flow-2"/);
+  // The nav: Flow first in its place.
+  assert.equal(pack.nav!(ctx)[0]!.href, "/tasks/flow");
+});

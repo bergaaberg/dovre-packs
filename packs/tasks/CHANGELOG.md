@@ -1,5 +1,10 @@
 # tasks
 
+## 0.8.0 — 2026-12-18
+
+- **Flow** (`/tasks/flow`, first in the menu's Flow place): every task you can see on one board, with the agent on it and the PR it handed back, by stage: Review (handed back), Running, Ready, Blocked, Inbox, and Done this week. Stage tabs filter it (`?stage=`). A ready row with a repo starts an agent from the row (`tasks.start`, as on the task); one without opens the task to pick it.
+- Rows on Flow and on Focus open the task beside the list on a wide screen (core's inspector, `data-peek`).
+- A task's page leads with its agent (Start agent, the run, its PR); Edit folds away under the page.
 ## 0.7.0 — 2026-12-18
 
 - **Start agent**: an open, shared task has a Start agent button (on its page, as `startAgentForm`, a fragment of kit parts any board can use). It posts to `/tasks/:id/start` (`tasks.start` on Settings → Writes), which re-checks the task, marks it doing, records the run as starting and opens core's New agent page with the task's prompt, where you pick the harness and where it runs (this Mac, a sandbox, a paired Mac). The prompt has the agent claim the task (`tasks_claim`: the run is then running, with its run id) and hand it back (`tasks_handoff`: its PR, and done or not).
