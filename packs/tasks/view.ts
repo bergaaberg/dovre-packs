@@ -82,7 +82,7 @@ export function taskRow(t: Task, v: View, back: string, o: { compact?: boolean; 
     id: `task-${t.id}`,
     ...(o.pick ? { lead: pickOf(t) } : {}),
     quiet: t.priority === "low" || t.status === "done" || t.status === "dropped",
-    title: html`<a href="${taskHref(t.id, t.kind)}">${t.title}</a>`,
+    title: html`<a class="name" href="${taskHref(t.id, t.kind)}">${t.title}</a>`,
     line: metaOf(t, v),
     trail: html`${pills}${rowActs(t, back, o)}`,
   });
@@ -103,10 +103,11 @@ ${o.team ? html`<label class="check sm"><input type="checkbox" name="private" va
 
 // ── Tabs & errors ──
 
-const pageTabs = (at: "lists" | "initiatives" | "bugs" | "decisions" | "audit" | "review") =>
+export const pageTabs = (at: "flow" | "lists" | "initiatives" | "bugs" | "decisions" | "audit" | "review") =>
   Tabs({
     label: "Tasks",
     items: [
+      { href: "/tasks/flow", label: "Flow", current: at === "flow" },
       { href: "/tasks", label: "Focus", current: at === "lists" },
       { href: "/tasks/initiatives", label: "Initiatives", current: at === "initiatives" },
       { href: "/tasks?kind=bug", label: "Bugs", current: at === "bugs" },
@@ -211,7 +212,7 @@ ${fromHurvenNote(m.fromHurven ?? 0)}
 ${quickAdd({ action: "/tasks", back: m.back, team: m.team, placeholder: m.filter.kind === "bug" ? "bug: fix webhook retry panic !high #skribb" : undefined })}
 ${m.proposals?.length ? html`<details class="tasks-proposals"><summary>Proposed for My list (${m.proposals.length})</summary><p class="t3 sm">Added, they become tasks here.</p>${m.proposals}</details>` : ""}
 <div class="tasks-filters">${kindTabs}${areaTabs}${whoTabs}</div>
-<div data-live id="tasks">
+<div data-live id="tasks" data-peek>
 ${open ? "" : Empty({ title: "Nothing open", children: html`<p class="t2">Add a task, bug, initiative, ADR, decision, or audit above.</p>` })}
 ${blockedList.length ? section("Blocked", blockedList) : ""}
 ${section("Now", l.now, open ? "Nothing for today." : undefined)}
@@ -553,14 +554,14 @@ export function detailPage(m: DetailModel): Html {
 ${m.error ? Notice({ tone: "warn", children: m.error }) : ""}
 <div data-live id="tasks">
 ${Grid2(html`<div>
+${executionPanel(m)}
 ${metaPanel(t)}
 ${t.notes.trim() ? Panel({ title: "Notes", children: html`<div class="tasks-notes md">${markdown(t.notes)}</div>` }) : ""}
 ${kids.length ? Panel({ title: "Steps", meta: `${kids.filter((k) => k.status === "done").length}/${kids.length}`, flush: true, children: rows(kids, m, taskHref(t.id, t.kind)) }) : ""}
-${Panel({ title: "Edit", children: editForm(m) })}
+<details class="tasks-edit-fold"${m.error ? " open" : ""}><summary>Edit ${label(t.id, t.kind)}</summary>${editForm(m)}</details>
 </div>
 <div>
 ${Panel({ title: "About", children: KeyValues(facts) })}
-${executionPanel(m)}
 ${relationsPanel(m)}
 ${linksPanel(m)}
 ${activityPanel(m)}
@@ -627,4 +628,8 @@ export const styles = `
 .tasks-proposals > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-s); }
 .tasks-dock .tasks-add { margin-bottom: 8px; }
 .tasks-dock .tasks-acts { margin-left: 4px; }
+.tasks-edit-fold { margin: 0 0 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 0 18px; }
+.tasks-edit-fold > summary { padding: 12px 0; font-weight: 600; color: var(--ink-2); }
+.tasks-edit-fold[open] > summary { color: var(--ink); }
+.tasks-edit-fold > form { padding: 0 0 12px; }
 `;

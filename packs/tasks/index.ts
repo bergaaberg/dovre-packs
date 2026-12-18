@@ -28,7 +28,8 @@ import { going, REPO, runStateOf, startPrompt } from "./start.ts";
 import {
   type Activity, activityOf, addActivity, addComment, addRelation, allRelations, childrenOf, cleanMeta, createTask, getTask, givenBy, hurvenPendingCount, idOf, importHurven, importTodos, isRelation, label, linkOf, listItemOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, META_KEYS, MIGRATIONS, type NewTask, notImported, type Patch, relationsFor, liveRuns, removeRelation, runOf, searchTasks, shortName, type Task, type TaskRelation, type TaskRun, updateTask, upsertRun, viewerOf, visibleTo,
 } from "./store.ts";
-import { auditPage, backOf, decisionsPage, detailPage, dockView, errorOf, initiativesPage, listsPage, type ResolvedRelation, reviewPage, styles, taskHref, todayCard, type View } from "./view.ts";
+import { auditPage, backOf, decisionsPage, detailPage, dockView, errorOf, initiativesPage, listsPage, pageTabs, type ResolvedRelation, reviewPage, styles, taskHref, todayCard, type View } from "./view.ts";
+import { flowPage, flowStyles, isStage, stageOf } from "./flow.ts";
 
 const ID = "tasks";
 /** How long a page waits for the database before drawing what memory has. */
@@ -503,7 +504,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     kept: () => kept,
     manifest: {
       api: "2.11",
-      version: "0.7.0",
+      version: "0.8.0",
       id: ID,
       name: "Tasks",
       description: "Work & decision tracker of Dovre's own: tasks, bugs, initiatives (PM), architecture/business decisions (ADR/DEC), audits, links, agent runs started from a task (Start agent), and MCP tools.",
@@ -535,7 +536,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       { kind: "import", label: "Copy My list's or Hurven's items into Tasks" },
     ],
     migrations: MIGRATIONS,
-    styles,
+    styles: styles + flowStyles,
     script: SCRIPT,
     async init(ctx) {
       await reload(ctx).catch((e) => ctx.log(`init: ${(e as Error)?.message ?? e}`));
@@ -546,8 +547,12 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       // The day turns over too: what's overdue and what's for today change without a write.
       ctx.publish(before === JSON.stringify(kept.map((t) => [t.id, t.updatedAt])) ? [ID] : [ID, "snapshot"]);
     },
-    nav: () => [{ href: "/tasks", title: "Tasks", icon: "tasks", group: "Plan" }],
+    nav: () => [
+      { href: "/tasks/flow", title: "Flow", icon: "list", group: "Plan", order: 10 },
+      { href: "/tasks", title: "Tasks", icon: "tasks", group: "Plan", order: 20 },
+    ],
     pages: () => [
+      { title: "Flow", href: "/tasks/flow", icon: "☰", about: "Every task with its agent and PR, by stage: review, running, ready, blocked", also: ["flow", "board", "pipeline", "dispatch"] },
       { title: "Tasks", href: "/tasks", icon: "☑", about: "Your work queue: tasks, bugs, blockers, now, next, waiting, inbox", also: ["todo", "to do", "tasks", "inbox", "bugs"] },
       { title: "Initiatives", href: "/tasks/initiatives", icon: "⚑", about: "Product initiatives and child execution progress", also: ["initiatives", "pm", "roadmap"] },
       { title: "Decisions & ADRs", href: "/tasks/decisions", icon: "⚖", about: "Architecture and business decision log (ADR, DEC)", also: ["decisions", "adr", "dec", "architecture"] },
@@ -770,6 +775,21 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         await ctx.logged({ kind: "import", target: "Hurven", detail: `${made.length} item${made.length === 1 ? "" : "s"}`, ok: true });
         if (made.length) await wrote(ctx);
         return c.redirect("/tasks", 303);
+      });
+
+      app.get("/tasks/flow", async (c) => {
+        const viewer = who(c);
+        const v = viewOf(ctx, viewer);
+        const at = now();
+        const week = at - 7 * 86_400_000;
+        const rows = (await fresh(ctx))
+          .filter((t) => visibleTo(t, viewer) && (isOpen(t) || (t.doneAt ?? t.updatedAt) >= week))
+          .map((t) => {
+            const run = v.runs?.get(t.id);
+            return { task: t, run, stage: stageOf(t, run, v.blocked?.has(t.id) ?? false) };
+          });
+        const q = c.req.query("stage");
+        return ctx.page(c, { title: "Flow", current: "/tasks/flow", body: flowPage({ rows, stage: isStage(q) ? q : undefined, canStart: !!agentOf(ctx), now: at }, pageTabs("flow")) });
       });
 
       app.get("/tasks/initiatives", async (c) => {
