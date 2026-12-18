@@ -442,6 +442,7 @@ export const storiesStyles = `
 .http-pip-run { background: var(--accent); }
 .http-who { display: inline-block; font-size: var(--fs-xs); line-height: 1.5; padding: 1px .55rem; border-radius: 999px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
 .http-who.agent { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
+.http-who.you { border-style: dashed; }
 .http-story-cell { min-width: 16rem; }
 .http-story-cell > * { display: block; }
 .http-story-cell > .http-why { display: flex; }

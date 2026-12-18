@@ -5,11 +5,11 @@
  * Lists (/tasks: Now, Next, Waiting, Inbox, Later), a task's page (/tasks/T-42: fields, Markdown
  * notes, links, activity and comments), a weekly review with tickboxes for several at once, j and k
  * down and up any list, a quick-add line read as I type, a Today card, a dock, needs for what's
- * overdue, due today or tomorrow, or newly handed to someone (hosted), and Bino: lines about the shared tasks, lookups (list,
- * search, one task) and acts (create, status, schedule, edit, comment) behind the confirm card.
+ * overdue, due today or tomorrow, or newly handed to someone (hosted), Start agent on a shared task
+ * (start.ts), and for agents: lines about the shared tasks, lookups (list, search, one task) and MCP tools.
  *
  * It takes My list's place (`replaces: ["todo"]`): while it's on, My list is held off, and what
- * reads My list (Bino, search, New work's "Also put it on My list", Slack's saved messages) reads
+ * reads My list (search, New work's "Also put it on My list", Slack's saved messages) reads
  * and adds to Tasks through its `list` share. My list's items come over in one click, once; other
  * packs' proposals for My list (`todo.proposals`) show on /tasks.
  *
@@ -19,13 +19,14 @@
  * come from Bino's Durable Object), so they never show a private task.
  */
 import type { Context } from "hono";
-import { type ActKind, type AppEnv, commentAct, Empty, type ListShare, type LookupKind, type Pack, type PackContext, type PackNeed, type PackOrient, type PackTool, type RefRule, safeUrl, statusAct, strictOrigin, within, writeAct } from "dovre/pack.ts";
+import { type AgentShare, type AppEnv, Empty, type ListShare, type LookupKind, type Pack, type PackContext, type PackNeed, type PackOrient, type PackTool, type RefRule, safeUrl, strictOrigin, within } from "dovre/pack.ts";
 import { buildTaskContext, exportRecords } from "./context.ts";
 import { areasOf, auditsOf, blockedIds, bucketOf, decisionsOf, filtered, initiativesOf, isOpen, late, lineOf, listsOf, nextWeek, peopleOf, reviewDue, reviewOf, whenOf, type Filter } from "./lists.ts";
-import { addDays, clean, dateFrom, dayOf, isoDate, isKind, isPriority, isStatus, KIND_LABEL, parseQuick, type RecordKind, STATUSES, type Parsed, type Status } from "./parse.ts";
+import { addDays, clean, dateFrom, dayOf, isoDate, isKind, isPriority, isStatus, KIND_LABEL, parseQuick, type RecordKind, type Parsed, type Status } from "./parse.ts";
 import { SCRIPT } from "./script.ts";
+import { going, REPO, runStateOf, startPrompt } from "./start.ts";
 import {
-  type Activity, activityOf, addActivity, addComment, addRelation, allRelations, childrenOf, cleanMeta, createTask, getTask, givenBy, hurvenPendingCount, idOf, importHurven, importTodos, isRelation, label, linkOf, listItemOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, META_KEYS, MIGRATIONS, type NewTask, notImported, type Patch, relationsFor, removeRelation, runOf, searchTasks, shortName, type Task, type TaskMeta, type TaskRelation, updateTask, upsertRun, viewerOf, visibleTo,
+  type Activity, activityOf, addActivity, addComment, addRelation, allRelations, childrenOf, cleanMeta, createTask, getTask, givenBy, hurvenPendingCount, idOf, importHurven, importTodos, isRelation, label, linkOf, listItemOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, META_KEYS, MIGRATIONS, type NewTask, notImported, type Patch, relationsFor, liveRuns, removeRelation, runOf, searchTasks, shortName, type Task, type TaskRelation, type TaskRun, updateTask, upsertRun, viewerOf, visibleTo,
 } from "./store.ts";
 import { auditPage, backOf, decisionsPage, detailPage, dockView, errorOf, initiativesPage, listsPage, type ResolvedRelation, reviewPage, styles, taskHref, todayCard, type View } from "./view.ts";
 
@@ -103,11 +104,14 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
   const now = opts.now ?? Date.now;
   let kept: Task[] = [];
   let rels: TaskRelation[] = [];
+  /** Runs going or handed back, by task: for rows and Today. */
+  let runs = new Map<number, TaskRun>();
   const today = (ctx: PackContext) => dayOf(now(), ctx.env.TZ_NAME);
   const reload = async (ctx: PackContext) => {
-    const [items, relations] = await Promise.all([loadKept(ctx.db, now()), allRelations(ctx.db).catch(() => [] as TaskRelation[])]);
+    const [items, relations, live] = await Promise.all([loadKept(ctx.db, now()), allRelations(ctx.db).catch(() => [] as TaskRelation[]), liveRuns(ctx.db, now()).catch(() => [] as TaskRun[])]);
     kept = items;
     rels = relations;
+    runs = new Map(live.map((r) => [r.taskId, r]));
     return kept;
   };
   /** Fresh from the database within the page's budget, else what memory has. */
@@ -138,7 +142,17 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     return t && visibleTo(t, viewer) ? t : undefined;
   };
 
-  const viewOf = (ctx: PackContext, viewer: string): View => ({ today: today(ctx), viewer, team: ctx.hosted, blocked: blockedIds(kept, rels) });
+  /** Core's agent pages, while the agents pack is on (`uses: ["agents"]`). */
+  const agentOf = (ctx: PackContext): AgentShare | undefined => ctx.required("agents", "agent");
+  const viewOf = (ctx: PackContext, viewer: string): View => {
+    const agent = agentOf(ctx);
+    const states = new Map<number, NonNullable<ReturnType<typeof runStateOf>>>();
+    for (const [id, r] of runs) {
+      const st = runStateOf(r, agent);
+      if (st) states.set(id, st);
+    }
+    return { today: today(ctx), viewer, team: ctx.hosted, blocked: blockedIds(kept, rels), runs: states };
+  };
 
   const repoShort = (s: string) => s.split("/").pop()?.toLowerCase() ?? s.toLowerCase();
   const matchesScope = (t: Task, filter: { repo?: string; area?: string; kind?: RecordKind }): boolean => {
@@ -226,198 +240,6 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       },
     },
   ];
-
-  const acts = (ctx: PackContext): ActKind[] => {
-    // Core offers acts locally only, for the one person there; still, a private task stays its maker's.
-    const me = () => viewer(ctx);
-    const ref = {
-      name: "task",
-      about: "the item's id, e.g. T-42, BUG-7, PM-3, ADR-2, DEC-5, AUD-1",
-      pattern: /(?:T|BUG|PM|ADR|DEC|AUD)-\d{1,9}/i,
-      max: 20,
-      normalize: (s: string) => {
-        const m = /(?:T|BUG|PM|ADR|DEC|AUD)-\d{1,9}/i.exec(s);
-        return m ? m[0].toUpperCase() : idOf(s) ? label(idOf(s)!) : s.trim();
-      },
-    };
-    const found = async (key: string) => {
-      const t = await findFor(ctx, key, me());
-      return t ? { task: t, label: label(t.id, t.kind), href: taskHref(t.id, t.kind), state: t.status, open: isOpen(t), states: [...STATUSES] } : null;
-    };
-    const dateField = (v: string | undefined, day: string): string | null | undefined | false => {
-      const s = clean(v, 30).toLowerCase();
-      if (!s) return undefined;
-      if (s === "none" || s === "clear" || s === "-") return null;
-      return isoDate(s) ?? dateFrom(s, day) ?? false;
-    };
-    const blank = (v: string | undefined, max = 200) => {
-      const s = clean(v, max);
-      return !s ? undefined : s.toLowerCase() === "none" ? "" : s;
-    };
-    return [
-      writeAct<NewTask>({
-        pack: ID,
-        kind: "create",
-        title: "A new task",
-        when: "I want a task added to my task list. The title may use quick-add words: #area, !high or !low, @person, a date to do it on (today, fri, in 3d, 2026-12-01), due <date>.",
-        fields: [
-          { name: "title", about: "what to do; quick-add words allowed", required: true, max: 300 },
-          { name: "area", about: "an area word, e.g. skribb", max: 40 },
-          { name: "priority", about: "high, normal or low", max: 10 },
-          { name: "scheduled", about: "the day to do it: a date or today, tomorrow, fri, in 3d", max: 30 },
-          { name: "due", about: "the day it must be done by", max: 30 },
-          { name: "assignee", about: "who does it: a name, an email or me", max: 120 },
-          { name: "waiting_on", about: "who or what it waits on (makes it waiting)", max: 120 },
-          { name: "notes", about: "more about it, Markdown", max: 4000, text: true },
-        ],
-        button: "Add",
-        hint: "Adds it to Tasks.",
-        question: "Add this task?",
-        read(form) {
-          const day = today(ctx);
-          const p = parseQuick(form.title ?? "", day);
-          if (!p.title) return "Give the task a title.";
-          const area = clean(form.area, 40);
-          if (area) p.area = area.replace(/^#/, "").toLowerCase();
-          const prio = clean(form.priority, 10).toLowerCase();
-          if (prio) {
-            if (!isPriority(prio)) return "Priority is high, normal or low.";
-            p.priority = prio;
-          }
-          for (const k of ["scheduled", "due"] as const) {
-            const d = dateField(form[k], day);
-            if (d === false) return `"${clean(form[k], 30)}" isn't a date.`;
-            if (d !== undefined) p[k] = d ?? undefined;
-          }
-          const who = clean(form.assignee, 120);
-          if (who) p.assignee = who.replace(/^@/, "");
-          const waiting = clean(form.waiting_on, 120);
-          if (waiting) (p.waitingOn = waiting), (p.status = "waiting");
-          const t = newTaskOf(p, me());
-          t.notes = (form.notes ?? "").trim().slice(0, 4000);
-          return { target: "new task", value: t };
-        },
-        async write(t) {
-          const made = await createTask(ctx.db, t, me(), now());
-          await wrote(ctx);
-          return { done: `Added ${label(made.id)}`, href: taskHref(made.id), detail: made.title };
-        },
-      }),
-      statusAct({
-        pack: ID,
-        app: "Tasks",
-        thing: "task",
-        ref,
-        when: "I want a task (T-42) moved to another status: inbox, next, doing, waiting, done (to complete it) or dropped.",
-        find: found,
-        async setStatus(f, status) {
-          if (!isStatus(status)) return { refuse: `There's no status "${status}".` };
-          await updateTask(ctx.db, f.task, { status }, me(), now());
-          await wrote(ctx);
-          return true;
-        },
-      }),
-      writeAct<{ id: number; scheduled?: string | null; due?: string | null }, Task>({
-        pack: ID,
-        kind: "schedule",
-        title: "A task's dates",
-        when: "I want a task (T-42) rescheduled or snoozed: the day to do it on, the day it's due, or either cleared (none).",
-        fields: [
-          { name: "task", about: "the task's id, e.g. T-42", required: true, max: 20 },
-          { name: "scheduled", about: "the day to do it: a date, today, tomorrow, fri, next week, in 3d, or none", max: 30 },
-          { name: "due", about: "the day it's due: a date or a phrase as above, or none", max: 30 },
-        ],
-        button: "Reschedule",
-        question: "Change this task's dates?",
-        read(form) {
-          const id = idOf(form.task);
-          if (!id) return "Give the task's id, e.g. T-42.";
-          const day = today(ctx);
-          const scheduled = dateField(form.scheduled, day);
-          const due = dateField(form.due, day);
-          if (scheduled === false || due === false) return "A date is a day (2026-12-01) or today, tomorrow, fri, next week, in 3d, or none.";
-          if (scheduled === undefined && due === undefined) return "Give a day to do it on or a due day.";
-          return { target: label(id), value: { id, scheduled, due } };
-        },
-        async check(v) {
-          const t = await findFor(ctx, v.id, me());
-          if (!t) return { refuse: `There's no task ${label(v.id)}.`, log: "no such task" };
-          if (!isOpen(t)) return { refuse: `${label(t.id)} is ${t.status}; let it be.`, log: t.status };
-          return t;
-        },
-        async write(v, t) {
-          const r = await updateTask(ctx.db, t, { ...(v.scheduled !== undefined ? { scheduled: v.scheduled } : {}), ...(v.due !== undefined ? { due: v.due } : {}) }, me(), now());
-          if (!r.changed.length) return { refuse: `${label(t.id)} already has those dates.`, log: "unchanged" };
-          await wrote(ctx);
-          const day = today(ctx);
-          const said = [r.task.scheduled ? `do ${whenOf(r.task.scheduled, day)}` : "", r.task.due ? `due ${whenOf(r.task.due, day)}` : ""].filter(Boolean).join(", ");
-          return { done: `${label(t.id)}: ${said || "no dates"}`, href: taskHref(t.id) };
-        },
-      }),
-      writeAct<{ id: number; patch: Patch }, Task>({
-        pack: ID,
-        kind: "edit",
-        title: "A task changed",
-        when: "I want a task (T-42) changed: its title, priority, area, notes, who it waits on, or assigned to someone (assignee). Leave a field empty to keep it; none clears it.",
-        fields: [
-          { name: "task", about: "the task's id, e.g. T-42", required: true, max: 20 },
-          { name: "title", about: "a new title", max: 200 },
-          { name: "priority", about: "high, normal or low", max: 10 },
-          { name: "area", about: "an area word, or none", max: 40 },
-          { name: "assignee", about: "who does it: a name, an email, me, or none", max: 120 },
-          { name: "waiting_on", about: "who or what it waits on, or none", max: 120 },
-          { name: "notes", about: "the notes in full (they replace what's there), Markdown", max: 4000, text: true },
-        ],
-        button: "Save",
-        question: "Change this task?",
-        read(form) {
-          const id = idOf(form.task);
-          if (!id) return "Give the task's id, e.g. T-42.";
-          const patch: Patch = {};
-          const title = clean(form.title, 200);
-          if (title) patch.title = title;
-          const prio = clean(form.priority, 10).toLowerCase();
-          if (prio) {
-            if (!isPriority(prio)) return "Priority is high, normal or low.";
-            patch.priority = prio;
-          }
-          const area = blank(form.area, 40);
-          if (area !== undefined) patch.area = area;
-          const who = blank(form.assignee, 120);
-          if (who !== undefined) patch.assignee = assigneeOf(who.replace(/^@/, ""), me());
-          const waiting = blank(form.waiting_on, 120);
-          if (waiting !== undefined) patch.waitingOn = waiting;
-          const notes = (form.notes ?? "").trim();
-          if (notes) patch.notes = notes.toLowerCase() === "none" ? "" : notes.slice(0, 4000);
-          if (!Object.keys(patch).length) return "Say what to change.";
-          return { target: label(id), value: { id, patch } };
-        },
-        async check(v) {
-          const t = await findFor(ctx, v.id, me());
-          return t ?? { refuse: `There's no task ${label(v.id)}.`, log: "no such task" };
-        },
-        async write(v, t) {
-          const r = await updateTask(ctx.db, t, v.patch, me(), now());
-          if (!r.changed.length) return { refuse: `${label(t.id, t.kind)} is already like that.`, log: "unchanged" };
-          await wrote(ctx);
-          return { done: `Changed ${label(t.id, t.kind)}: ${r.changed.join("; ").slice(0, 150)}`, href: taskHref(t.id, t.kind) };
-        },
-      }),
-      commentAct({
-        pack: ID,
-        app: "Tasks",
-        thing: "task",
-        ref,
-        when: "I want a comment added to a task (T-42).",
-        find: found,
-        async comment(f, text) {
-          await addComment(ctx.db, f.task, me(), text, now());
-          await wrote(ctx);
-          return true;
-        },
-      }),
-    ];
-  };
 
   const orient = (ctx: PackContext): PackOrient => ({
     async brief(repo) {
@@ -598,7 +420,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         const machine = clean(args.machine, 80);
         const pane = clean(args.pane, 120);
         if (machine || runRepo || pane || who) {
-          await upsertRun(ctx.db, current.id, { machine, repo: runRepo, pane, agent: who, claimedBy: who, claimedAt: at }, at);
+          await upsertRun(ctx.db, current.id, { machine, repo: runRepo, pane, agent: who, claimedBy: who, claimedAt: at, status: "running", runId: call.run }, at);
         }
         await addActivity(ctx.db, current.id, who, "claimed", call.repo ? `in ${call.repo}` : "", note || null, at);
         await ctx.logged({ kind: "status", target: label(current.id, current.kind), detail: `claimed by ${who}`.slice(0, 200), ok: true });
@@ -630,6 +452,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         const summary = typeof args.summary === "string" ? args.summary.replace(/\r\n?/g, "\n").trim().slice(0, 3500) : "";
         if (!summary) return { text: "Give a handoff summary.", error: true };
         const patch: Patch = {};
+        let prLink = "";
         if (args.status !== undefined) {
           const st = clean(args.status, 20).toLowerCase();
           if (st !== "next" && st !== "waiting" && st !== "done") return { text: "Status must be next, waiting, or done.", error: true };
@@ -643,6 +466,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
           const rawPr = clean(args.pr, 300);
           const prUrl = rawPr ? safeUrl(rawPr) : "";
           if (!prUrl || !prUrl.startsWith("https://")) return { text: "PR link must be an https:// URL.", error: true };
+          prLink = prUrl;
           if (!t.links.some((l) => l.ref === prUrl) && t.links.length < MAX_LINKS) {
             patch.links = [...t.links, { kind: "url", ref: prUrl, label: "PR" }];
           }
@@ -658,11 +482,14 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         } else {
           await ctx.db.prepare("UPDATE tasks_items SET updated_at = ? WHERE id = ?").bind(at, current.id).run();
         }
-        if (patch.status && patch.status !== "doing") {
-          const existingRun = await runOf(ctx.db, current.id).catch(() => undefined);
-          if (existingRun) {
-            await upsertRun(ctx.db, current.id, { claimedBy: "", claimedAt: null }, at);
-          }
+        const existingRun = await runOf(ctx.db, current.id).catch(() => undefined);
+        if (existingRun) {
+          const released = !!patch.status && patch.status !== "doing";
+          await upsertRun(ctx.db, current.id, {
+            ...(released ? { claimedBy: "", claimedAt: null } : {}),
+            ...(existingRun.status ? { status: patch.status === "done" ? "done" : "handed-off" } : {}),
+            ...(prLink ? { pr: prLink } : {}),
+          }, at);
         }
         await addActivity(ctx.db, current.id, who, "handoff", changed.join("; ").slice(0, 500), summary, at);
         await ctx.logged({ kind: "comment", target: label(current.id, current.kind), detail: `handoff by ${who}`.slice(0, 200), ok: true });
@@ -676,10 +503,10 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     kept: () => kept,
     manifest: {
       api: "2.11",
-      version: "0.6.0",
+      version: "0.7.0",
       id: ID,
       name: "Tasks",
-      description: "Work & decision tracker of Dovre's own: tasks, bugs, initiatives (PM), architecture/business decisions (ADR/DEC), audits, links, execution runs, and Bino/MCP tools.",
+      description: "Work & decision tracker of Dovre's own: tasks, bugs, initiatives (PM), architecture/business decisions (ADR/DEC), audits, links, agent runs started from a task (Start agent), and MCP tools.",
       domain: "work",
       answers: ["tasks:head"],
       execution: "any",
@@ -687,7 +514,8 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       rex: true,
       // In My list's place: what reads My list reads Tasks, and Tasks still reads it to bring its items over.
       replaces: ["todo"],
-      uses: ["todo"],
+      // Core's agent pages, for Start agent (0.8.0).
+      uses: ["todo", "agents"],
       everyMs: 60_000,
       rings: [
         { kind: "tasks-overdue", label: "A task is overdue", hint: "Once per task, the first time it's past its due day", off: true },
@@ -703,6 +531,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       { kind: "comment", label: "Comment on a task" },
       { kind: "relation", label: "Link related work items, blockers, or decisions" },
       { kind: "rex", label: "Resume an attached Rex session from a task" },
+      { kind: "start", label: "Start an agent on a task (it opens New agent with the task's prompt)" },
       { kind: "import", label: "Copy My list's or Hurven's items into Tasks" },
     ],
     migrations: MIGRATIONS,
@@ -841,19 +670,6 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       if (l.now.length > 15) lines.push(`… ${l.now.length - 15} more for now.`);
       return lines.join("\n");
     },
-    about(ctx, path) {
-      if (path === "/tasks/review") return "Tasks: the weekly review (inbox, waiting a week, overdue, decisions due for review, done this week).";
-      if (path === "/tasks/initiatives") return "Tasks: active product initiatives (PM) and their child steps.";
-      if (path === "/tasks/decisions") return "Tasks: architecture and business decision log (ADR, DEC).";
-      if (path === "/tasks/audit") return "Tasks: audit findings and items due for review.";
-      if (path === "/tasks" || path.startsWith("/tasks?")) return "Tasks: the work queue (now, next, waiting, inbox, later).";
-      const id = idOf(path.replace(/^\/tasks\//, "").split(/[/?#]/)[0]);
-      if (!path.startsWith("/tasks/") || !id) return undefined;
-      const t = kept.find((x) => x.id === id);
-      return t && !t.private
-        ? `A ${t.kind === "task" ? "task" : KIND_LABEL[t.kind].toLowerCase()}: ${lineOf(t, today(ctx))}`
-        : "A task (private, or not loaded).";
-    },
     dock(ctx) {
       const n = nowOf(shared(), today(ctx)).length;
       return { label: "Tasks", count: n, title: `${n} for now`, key: "T" };
@@ -872,6 +688,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
           viewer: who,
           team: ctx.hosted,
           blocked,
+          runs: viewOf(ctx, who).runs,
           now: nowOf(mine, day),
           inbox: mine.filter((t) => t.status === "inbox").length,
           overdue: mine.filter((t) => late(t, day)).length,
@@ -883,7 +700,6 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     lookups,
     orient,
     tools,
-    acts,
     // My list as Bino, search, New work and other packs read and add to it, for whoever's asking.
     shares: (ctx): { list: ListShare } => ({
       list: {
@@ -1107,6 +923,8 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
             run,
             detailActions,
             canRex: !!ctx.rex,
+            runState: runStateOf(run, agentOf(ctx)),
+            canStart: !!agentOf(ctx),
             error: errorOf(c.req.query("e")),
             forgeHost: ctx.forge()?.host || "github.com",
           }),
@@ -1207,6 +1025,34 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
           await wrote(ctx);
         }
         return c.redirect(taskHref(t.id, t.kind), 303);
+      });
+
+      /**
+       * Start agent (0.8.0): re-checked (shared, open, not already going), recorded as starting and
+       * logged, then core's New agent page with the task's prompt, where I pick the harness and where.
+       */
+      app.post("/tasks/:id/start", strictOrigin, async (c) => {
+        const viewer = who(c);
+        const f = await formOf(c);
+        const t = await findFor(ctx, c.req.param("id"), viewer);
+        if (!t) return c.redirect("/tasks?e=gone", 303);
+        const here = taskHref(t.id, t.kind);
+        const agent = agentOf(ctx);
+        if (!agent) return c.redirect(withError(here, "start-off"), 303);
+        if (t.private) return c.redirect(withError(here, "start-private"), 303);
+        if (!isOpen(t)) return c.redirect(withError(here, "start-closed"), 303);
+        const repo = clean(f.repo ?? t.repo, 160);
+        if (!REPO.test(repo)) return c.redirect(withError(here, "start-repo"), 303);
+        const at = now();
+        const run = await runOf(ctx.db, t.id).catch(() => undefined);
+        if (going(run, at)) return c.redirect(withError(here, "start-going"), 303);
+        let current = t;
+        if (t.status !== "doing") current = (await updateTask(ctx.db, t, { status: "doing" }, viewer, at)).task;
+        await upsertRun(ctx.db, current.id, { status: "starting", repo, runId: "", pr: "", startedAt: at, agent: "", claimedBy: viewer || "me", claimedAt: at }, at);
+        await addActivity(ctx.db, current.id, viewer, "started an agent", `in ${repo}`, null, at);
+        await log(ctx, "start", current, true);
+        await wrote(ctx);
+        return c.redirect(agent.start({ prompt: startPrompt(current), repo }), 303);
       });
 
       app.post("/tasks/:id/rex/resume", strictOrigin, async (c) => {

@@ -1,5 +1,9 @@
 # slack
 
+## 1.2.0 — 2026-12-18
+
+- Drops the Bino send card (Bino is gone from Dovre, pack API 2.14). Sending stays out of the pack until agents get it as a tool.
+
 ## 1.1.6 — 2026-11-14
 
 - First run suggests it to whoever is reached on Slack. Nothing changes in what it does.

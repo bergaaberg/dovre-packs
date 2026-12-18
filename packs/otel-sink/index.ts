@@ -50,7 +50,7 @@ export function createOtelSinkPack(opts: { now?: () => number } = {}): Pack & { 
     manifest: {
       api: "2.0",
       db: "raw",
-      version: "1.2.1",
+      version: "1.2.2",
       id: ID,
       name: "OTel sink",
       description: "Receives OTLP/HTTP (traces, metrics, logs) straight from your apps: RED per service, errors with their trace, a waterfall, a log tail.",
@@ -198,7 +198,6 @@ export function createOtelSinkPack(opts: { now?: () => number } = {}): Pack & { 
       if (!kept.ok) return `OTel sink: error (${kept.error})`;
       return kept.services.map((s) => `${s.name} [${s.status}]: ${s.rpm} req/min, ${s.errPct}% errors, p95 ${s.p95}ms${s.version ? `, v${s.version}` : ""}`).join("\n");
     },
-    about: (_ctx, path) => (path.startsWith(`/${ID}/trace/`) ? "A trace's waterfall in the OTel sink" : path.startsWith(`/${ID}/logs`) ? "The OTel sink's log tail" : undefined),
     slots() {
       return { "deploy.prod": ({ repo }) => sinkProd(kept, repo) };
     },

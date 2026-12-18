@@ -1,5 +1,9 @@
 # otel-sink
 
+## 1.2.2 — 2026-12-18
+
+- Drops the page descriptions Bino read (`about`, retired in pack API 2.14).
+
 ## 1.2.1 — 2026-11-10
 
 - Moved to Pack API 2.0 (dovre#484): needs Dovre with pack contract 2. Nothing changes in what it does. Its manifest now says `db: "raw"`, shown on its card: it keeps its own tables in Dovre's database.

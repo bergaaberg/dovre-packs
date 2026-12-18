@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
 import { type AppEnv, type D1, html, type ListItem, type ListShare, type Pack, type PackContext } from "dovre/pack.ts";
-import { assertFragment, assertInert, HOSTILE, openDb, packApp, testContext, testList } from "dovre/pack-testing.ts";
+import { assertFragment, assertInert, HOSTILE, openDb, packApp, testAgentLinks, testContext, testList } from "dovre/pack-testing.ts";
 import { createTasksPack, newTaskOf, opPatch, previewOf } from "../index.ts";
-import { blockedIds, bucketOf, filtered, listsOf, peopleOf, reviewDue, reviewOf } from "../lists.ts";
+import { blockedIds, bucketOf, filtered, listsOf, peopleOf, reviewOf } from "../lists.ts";
 import { addDays, dateFrom, dayOf, isoDate, parseQuick, readDate } from "../parse.ts";
 import { activityOf, addComment, addRelation, allRelations, createTask, getTask, hurvenPendingCount, idOf, importHurven, importTodos, label, linkOf, loadKept, MIGRATIONS, notImported, relationsFor, runOf, searchTasks, type Task, updateTask, upsertRun } from "../store.ts";
 import { SCRIPT } from "../script.ts";
@@ -320,7 +320,6 @@ test("pack: bino, needs, pulse, finds and lookups never show a private task", as
   assert.ok(JSON.stringify(pack.finds!({ ...ctx, viewer: () => "ann@acme.no" })).includes("SECRET"), "its maker finds it");
   assert.ok(!JSON.stringify(pack.finds!({ ...ctx, viewer: () => "bob@acme.no" })).includes("SECRET"));
   assert.ok(!JSON.stringify(pack.brief!(ctx)).includes("SECRET"));
-  assert.equal(await pack.about!(ctx, "/tasks/T-2"), "A task (private, or not loaded).");
   const look = Object.fromEntries(pack.lookups!(ctx).map((l) => [l.kind, l]));
   for (const [kind, args] of [["list", {}], ["list", { status: "doing" }], ["list", { due: "overdue" }], ["search", { q: "SECRET" }], ["search", { q: "overdue" }], ["task", { id: "T-2" }]] as const) {
     const out = await look[kind]!.run({ ...args }, ctx);
@@ -423,45 +422,6 @@ test("pack: Today's card is for whoever's looking", async () => {
   assertFragment("card", await card("ann@acme.no"));
 });
 
-test("acts: each re-checks, refuses and logs", async () => {
-  const { d, pack, ctx } = await seeded();
-  const acts = Object.fromEntries(pack.acts!(ctx).map((a) => [a.kind, a]));
-  assert.deepEqual(Object.keys(acts), ["create", "status", "schedule", "edit", "comment"]);
-  const logged = async () => (await d.prepare("SELECT kind, target, ok, error, detail FROM actions ORDER BY id").all<{ kind: string; target: string; ok: number; error: string | null; detail: string | null }>()).results as { kind: string; target: string; ok: number; error: string | null; detail: string | null }[];
-
-  const made = await acts.create!.run({ title: "write report fri #work !high", notes: "n" }, {}, ctx);
-  assert.deepEqual(made, { ok: true, done: "Added T-4", href: "/tasks/T-4" });
-  const t4 = await getTask(d, 4);
-  assert.equal(t4?.scheduled, TODAY);
-  assert.equal(t4?.area, "work");
-  assert.equal((await acts.create!.run({ title: "x", due: "someday-ish" }, {}, ctx)).ok, false);
-
-  assert.equal((await acts.status!.run({ task: "T-99", status: "done" }, {}, ctx)).ok, false, "no such task");
-  const priv = await acts.status!.run({ task: "T-2", status: "done" }, {}, ctx);
-  assert.equal(priv.ok, false, "a private task isn't the local person's when someone else made it");
-  assert.equal((await getTask(d, 2))?.status, "doing", "and nothing was written");
-  assert.equal((await acts.status!.run({ task: "T-3", status: "doing" }, {}, ctx)).ok, false, "already there");
-  assert.equal((await acts.status!.run({ task: "T-3", status: "finished" }, {}, ctx)).ok, false, "no such status");
-  assert.deepEqual(await acts.status!.run({ task: "t3", status: "done" }, {}, ctx), { ok: true, done: "Moved T-3 to done", href: "/tasks/T-3" });
-
-  assert.equal((await acts.schedule!.run({ task: "T-3", scheduled: "tomorrow" }, {}, ctx)).ok, false, "done: let it be");
-  assert.deepEqual(await acts.schedule!.run({ task: "T-1", scheduled: "next week", due: "none" }, {}, ctx), { ok: true, done: "T-1: do Mon 9 Nov", href: "/tasks/T-1" });
-  assert.equal((await acts.schedule!.run({ task: "T-1", scheduled: "next week" }, {}, ctx)).ok, false, "unchanged");
-
-  assert.equal((await acts.edit!.run({ task: "T-1" }, {}, ctx)).ok, false, "nothing to change");
-  assert.equal((await acts.edit!.run({ task: "T-1", assignee: "maria", priority: "high" }, {}, ctx)).ok, true);
-  assert.equal((await getTask(d, 1))?.assignee, "maria");
-  assert.equal((await acts.comment!.run({ task: "T-1", text: "on it" }, {}, ctx)).ok, true);
-  assert.equal((await acts.comment!.run({ task: "T-3", text: "late" }, {}, ctx)).ok, false, "done tasks take no comments");
-
-  const log = await logged();
-  assert.ok(log.some((l) => l.kind === "tasks.status" && l.target === "T-99 to done" && !l.ok));
-  assert.ok(log.some((l) => l.kind === "tasks.status" && l.target === "T-2 to done" && !l.ok));
-  assert.ok(log.some((l) => l.kind === "tasks.create" && l.ok && l.detail === "write report"));
-  assert.ok(log.some((l) => l.kind === "tasks.comment" && l.ok));
-  assert.ok(!JSON.stringify(log).includes("SECRET"));
-  assert.ok(!JSON.stringify(log).includes("on it"), "never the comment's text");
-});
 
 test("routes: quick-add, a task's page, the buttons, the Origin guard, hostile titles", async () => {
   const pack = createTasksPack();
@@ -957,4 +917,73 @@ test("export & hostile inputs stay inert across new Work & Decision views", asyn
   const jsonRows = JSON.parse(await jsonRes.text()) as { id: string; kind: string }[];
   assert.equal(jsonRows.length, 1);
   assert.equal(jsonRows[0]!.id, `ADR-${dec.id}`);
+});
+
+/** The agents pack as far as Start agent reads it: its pages' links. */
+const agentsStub: Pack = { manifest: { api: "2.11", id: "agents", name: "Agents", description: "stub", domain: "work" }, shares: () => ({ agent: testAgentLinks }) };
+
+test("Start agent (0.8.0): re-checked, recorded as starting and logged, then New agent with the task's prompt; the run's state shows as data, on the row, on Today and on its page", async () => {
+  const pack = createTasksPack();
+  const app = packApp([agentsStub, pack]);
+  await app.post("/tasks", { q: `${HOSTILE} fix retries` });
+  await app.post("/tasks", { q: "no repo yet" });
+  const page0 = await (await app.get("/tasks/T-1")).text();
+  assertInert("a task with Start agent", page0);
+  assert.match(page0, /<form method="post" action="\/tasks\/T-1\/start" class="tasks-start">/);
+
+  // The Origin guard, a repo that isn't owner/name, and a closed task.
+  assert.equal((await app.post("/tasks/T-1/start", { repo: "acme/web" }, { origin: "https://evil.test" })).status, 403);
+  assert.equal((await app.post("/tasks/T-2/start", { repo: "../../etc" })).headers.get("location"), "/tasks/T-2?e=start-repo");
+  assert.equal((await app.post("/tasks/T-9/start", { repo: "acme/web" })).headers.get("location"), "/tasks?e=gone");
+
+  const started = await app.post("/tasks/T-1/start", { repo: "acme/web" });
+  assert.equal(started.status, 303);
+  const to = new URL(started.headers.get("location")!, "http://localhost");
+  assert.equal(to.pathname, "/agents/new");
+  assert.equal(to.searchParams.get("repo"), "acme/web");
+  const prompt = to.searchParams.get("prompt") ?? "";
+  assert.match(prompt, /tasks_claim with id "T-1"/);
+  assert.match(prompt, /tasks_handoff with id "T-1"/);
+  assert.match(prompt, /--- task ---\n.*fix retries\n--- task ---/s, "the task is data between fences");
+
+  const run = await runOf(app.db.DB, 1);
+  assert.deepEqual([run?.status, run?.repo, run?.runId, run?.pr], ["starting", "acme/web", "", ""]);
+  assert.equal(pack.kept().find((t) => t.id === 1)?.status, "doing");
+  assert.equal((await app.post("/tasks/T-1/start", { repo: "acme/web" })).headers.get("location"), "/tasks/T-1?e=start-going", "one at a time");
+  const logged = (await app.db.DB.prepare("SELECT kind, target FROM actions WHERE kind = 'tasks.start'").all<{ kind: string; target: string }>()).results;
+  assert.deepEqual(logged.map((r: { target: string }) => r.target), ["T-1"]);
+
+  // The agent claims it (its run id) and hands back with a PR: the state follows, as data.
+  const ctx = testContext({ db: app.db.DB, env: { TZ_NAME: "UTC" } });
+  const tools = Object.fromEntries(pack.tools!(ctx).map((t) => [t.name, t]));
+  const call = { run: "run-7", repo: "web", cwd: "/code/web" };
+  assert.ok(!(await tools.claim!.run({ id: "T-1", agent: "claude" }, ctx, call)).error);
+  assert.deepEqual([(await runOf(app.db.DB, 1))?.status, (await runOf(app.db.DB, 1))?.runId], ["running", "run-7"]);
+  assert.ok(!(await tools.handoff!.run({ id: "T-1", summary: "done the retries", pr: "https://github.com/acme/web/pull/12", status: "next" }, ctx, call)).error);
+  const back = await runOf(app.db.DB, 1);
+  assert.deepEqual([back?.status, back?.pr], ["handed-off", "https://github.com/acme/web/pull/12"]);
+
+  const page = await (await app.get("/tasks/T-1")).text();
+  assertInert("a task handed back", page);
+  assert.match(page, /handed back/);
+  assert.match(page, /href="\/agents\/r\/run-7"/, "its run's page");
+  assert.match(page, /href="https:\/\/github\.com\/acme\/web\/pull\/12"/);
+  assert.match(page, /Start another agent/);
+  assert.match(await (await app.get("/tasks")).text(), /handed back · PR/);
+  const today = String((await pack.today!(ctx))[0]!.render);
+  assert.match(today, /1 handed back/);
+  assertFragment("Today with a run", today);
+});
+
+test("Start agent: a private task stays its maker's; a PR that isn't https is never kept", async () => {
+  const d = await db();
+  const t = await createTask(d, { title: "mine", private: true }, "ann@acme.no", NOW);
+  const { upsertRun } = await import("../store.ts");
+  const r = await upsertRun(d, t.id, { status: "handed-off", pr: "javascript:alert(1)", runId: "../x" }, NOW);
+  assert.deepEqual([r.pr, r.runId], ["", ""]);
+  const pack = createTasksPack({ now: () => NOW });
+  const ctx = testContext({ db: d, hosted: true, env: { TZ_NAME: "UTC" } });
+  await pack.init!(ctx);
+  const tools = Object.fromEntries(pack.tools!(ctx).map((x) => [x.name, x]));
+  assert.equal((await tools.claim!.run({ id: label(t.id, t.kind) }, ctx, { run: "r", repo: "web", cwd: "/x" })).error, true);
 });

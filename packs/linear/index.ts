@@ -7,9 +7,9 @@
  * to you, or un-triaged in a team) gets that issue's pill and a Linear row. Keys match in any case,
  * for Linear's own lower-case branch names (`someone/eng-123-fix-it`). An issue not kept draws nothing.
  */
-import { commentAct, createAct, type Pack, type RefRule } from "dovre/pack.ts";
+import { type Pack, type RefRule } from "dovre/pack.ts";
 import { LANDS, linearAgent, reposFor } from "./agent.ts";
-import { checkIssue, commentIssue, createIssue, ISSUE_KEY, type LinearIssue, type LinearKept, lookIssue, PRIORITY, readLinear, searchIssues } from "./data.ts";
+import { ISSUE_KEY, type LinearIssue, type LinearKept, lookIssue, PRIORITY, readLinear, searchIssues } from "./data.ts";
 import { issuePage, linearCard, linearFact, linearLead, linearPage } from "./view.ts";
 
 /** The keys this Dovre links: the configured team, else every team key seen in the data. */
@@ -58,7 +58,7 @@ export function createLinearPack(
     kept: () => kept,
     manifest: {
       api: "2.0",
-      version: "1.3.2",
+      version: "1.4.0",
       id: "linear",
       name: "Linear",
       description: "Assigned Linear issues, cycle progress, un-triaged team issues and TEAM-123 linking.",
@@ -170,39 +170,6 @@ export function createLinearPack(
           fields: [{ name: "q", about: "words in the title", required: true, max: 100 }],
           run: (a) => searchIssues(apiKey, a.q ?? "", fetchFn),
         },
-      ];
-    },
-    acts(ctx) {
-      const apiKey = () => (ctx.env.LINEAR_API_KEY ?? "").trim();
-      const ready = () => (apiKey() ? undefined : "Set LINEAR_API_KEY.");
-      const href = (key: string, url: string) => opts.issueHref?.(key) ?? (url || "/linear");
-      const upper = (s: string) => s.trim().toUpperCase();
-      return [
-        createAct({
-          pack: "linear", app: "Linear", thing: "issue", ready,
-          when: "I want a new issue in one of my Linear teams, with a title and optional description.",
-          where: { name: "team", about: "the team key, e.g. ENG", pattern: /[A-Z][A-Z0-9]{0,9}/, max: 20, normalize: upper },
-          async create(team, title, description) {
-            const r = await createIssue(apiKey(), team, title, description, fetchFn);
-            if (r === null) return null;
-            if ("error" in r) return { refuse: r.error };
-            kept = await read(ctx);
-            ctx.publish(["linear"]);
-            return { label: r.key, href: href(r.key, r.url) };
-          },
-        }),
-        commentAct({
-          pack: "linear", app: "Linear", thing: "issue", ready,
-          ref: { name: "issue", about: "the issue key, e.g. ENG-123", pattern: /[A-Z][A-Z0-9]{0,9}-\d{1,7}/, max: 30, normalize: upper },
-          async find(key) {
-            const i = await checkIssue(apiKey(), key, fetchFn);
-            return i && { ...i, label: i.key, href: href(i.key, i.url) };
-          },
-          comment: async (issue, text) => {
-            const r = await commentIssue(apiKey(), issue.id, text, fetchFn);
-            return r === true ? true : { refuse: r.error };
-          },
-        }),
       ];
     },
   };

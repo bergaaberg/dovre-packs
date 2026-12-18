@@ -1,5 +1,9 @@
 # jira
 
+## 1.4.0 — 2026-12-18
+
+- Drops Bino's ticket card (Bino is gone from Dovre, pack API 2.14). New work's ticket form files tickets as before.
+
 ## 1.3.2 — 2026-11-14
 
 - Settings shows the defaults beside their fields: the JQL for Mine, and the minutes between reads through the MCP, now a number field from 2 to 240 (pack API 2.5).

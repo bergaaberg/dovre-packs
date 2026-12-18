@@ -1,5 +1,9 @@
 # http
 
+## 1.2.3 — 2026-12-18
+
+- Drops the page description Bino read (`about`, retired in pack API 2.14); the "needs your click" pill styles itself instead of borrowing core's chat class.
+
 ## 1.2.2 — 2026-11-14
 
 - First run suggests it where a checkout has .http files. Nothing changes in what it does.

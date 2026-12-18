@@ -1,5 +1,4 @@
 /** Linear Pack (`linear`) tests: a fake Linear answers the GraphQL calls. */
-import type { D1 } from "dovre/pack.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { testContext } from "dovre/pack-testing.ts";
@@ -53,25 +52,6 @@ const READ = {
     ],
   },
 };
-
-/** A fake D1 that records what logAction inserted. */
-function fakeDb() {
-  const inserts: { sql: string; binds: unknown[] }[] = [];
-  const db = {
-    prepare(sql: string) {
-      return {
-        bind: (...binds: unknown[]) => ({
-          run: async () => {
-            inserts.push({ sql, binds });
-          },
-          all: async () => ({ results: [] }),
-        }),
-        all: async () => ({ results: [] }),
-      };
-    },
-  } as unknown as D1;
-  return { db, inserts };
-}
 
 /** A snapshot whose one PR names an issue in its branch. */
 
@@ -163,76 +143,7 @@ test("linear: issueHref points every issue link (and refs) elsewhere", async () 
   assert.ok(!String(await linearPage(kept)).includes("https://linear.app"));
 });
 
-test("linear: the create act re-checks the team, writes, and logs to the actions table", async () => {
-  const { fetchFn, calls } = fakeLinear([
-    { match: /DovreLinearTeam/, body: { teams: { nodes: [{ id: "team-uuid", key: "ENG", name: "Engineering" }] } } },
-    { match: /DovreLinearCreate/, body: { issueCreate: { success: true, issue: { identifier: "ENG-77", url: "https://linear.app/acme/issue/ENG-77/new-thing" } } } },
-    { match: /viewer/, body: READ },
-  ]);
-  const pack = createLinearPack({ fetchFn });
-  const { db, inserts } = fakeDb();
-  const ctx = testContext({ env: { LINEAR_API_KEY: "k" }, db }, { id: "linear" });
-  const create = pack.acts!(ctx)[0]!;
-  assert.equal(create.kind, "create");
-  const done = await create.run({ team: "eng", title: "New thing", description: "Body" }, {}, ctx);
-  assert.ok(done.ok, JSON.stringify(done));
-  assert.equal(done.ok && done.done, "Created ENG-77");
-  assert.equal(done.ok && done.href, "https://linear.app/acme/issue/ENG-77/new-thing");
-  // Linear's issueCreate takes the team's id, not its key.
-  const created = calls.find((c) => String((c.body as { query?: string }).query).includes("DovreLinearCreate"))!;
-  assert.equal((created.body as { variables: { teamId: string } }).variables.teamId, "team-uuid");
-  assert.equal(inserts.length, 1);
-  assert.match(inserts[0]!.sql, /INSERT INTO actions/);
-  assert.equal(inserts[0]!.binds[1], "linear.create");
-  assert.ok(inserts[0]!.binds.includes("New thing"));
-  // A team that isn't there is refused and logged, never written.
-  const { fetchFn: noTeam } = fakeLinear([{ match: /DovreLinearTeam/, body: { teams: { nodes: [] } } }]);
-  const p2 = createLinearPack({ fetchFn: noTeam });
-  const { db: db2, inserts: inserts2 } = fakeDb();
-  const ctx2 = testContext({ env: { LINEAR_API_KEY: "k" }, db: db2 }, { id: "linear" });
-  const refused = await p2.acts!(ctx2)[0]!.run({ team: "NOPE", title: "x" }, {}, ctx2);
-  assert.ok(!refused.ok);
-  assert.match(refused.error, /no team "NOPE"/);
-  assert.equal(inserts2.length, 1);
-  assert.equal(inserts2[0]!.binds[4], 0, "logged as failed");
-});
 
-test("linear: the comment act re-checks the issue, refuses closed ones, and logs", async () => {
-  const { fetchFn, calls } = fakeLinear([
-    { match: /DovreLinearIssue/, body: { issue: { id: "abc", identifier: "ENG-7", title: "Ship", state: { name: "In Progress", type: "started" } } } },
-    { match: /DovreLinearComment/, body: { commentCreate: { success: true } } },
-  ]);
-  const pack = createLinearPack({ fetchFn });
-  const { db, inserts } = fakeDb();
-  const ctx = testContext({ env: { LINEAR_API_KEY: "k" }, db }, { id: "linear" });
-  const comment = pack.acts!(ctx)[1]!;
-  assert.equal(comment.kind, "comment");
-  // The card posts what it shows: a box per field.
-  assert.match(String(comment.inputs({ issue: "ENG-7" }, undefined, ctx)), /name="issue" value="ENG-7".*name="text"/s);
-  const done = await comment.run({ issue: "eng-7", text: "On it" }, {}, ctx);
-  assert.ok(done.ok, JSON.stringify(done));
-  assert.equal(inserts[0]!.binds[1], "linear.comment");
-  const asked = calls.find((c) => String((c.body as { query?: string }).query).includes("DovreLinearIssue"))!;
-  assert.match(String((asked.body as { query: string }).query), /issue\(id: \$key\) \{ id identifier/, "asks Linear for the issue's id");
-  assert.equal(inserts[0]!.binds[4], 1, "logged as ok");
-  // A completed issue is refused before any write.
-  const { fetchFn: closed } = fakeLinear([
-    { match: /DovreLinearIssue/, body: { issue: { id: "abc", identifier: "ENG-8", title: "Old", state: { name: "Done", type: "completed" } } } },
-  ]);
-  const p2 = createLinearPack({ fetchFn: closed });
-  const { db: db2, inserts: inserts2 } = fakeDb();
-  const ctx2 = testContext({ env: { LINEAR_API_KEY: "k" }, db: db2 }, { id: "linear" });
-  const refused = await p2.acts!(ctx2)[1]!.run({ issue: "ENG-8", text: "hi" }, {}, ctx2);
-  assert.ok(!refused.ok);
-  assert.match(String(refused.error), /Done/);
-  assert.equal(inserts2.length, 1);
-  // A missing issue too.
-  const { fetchFn: gone } = fakeLinear([{ match: /DovreLinearIssue/, body: {} }]);
-  const p3 = createLinearPack({ fetchFn: gone });
-  const r3 = await p3.acts!(testContext({ env: { LINEAR_API_KEY: "k" }, db: fakeDb().db }, { id: "linear" }))[1]!.run({ issue: "ENG-99", text: "hi" }, {}, testContext({ env: { LINEAR_API_KEY: "k" }, db: fakeDb().db }, { id: "linear" }));
-  assert.ok(!r3.ok);
-  assert.match(String(r3.error), /ENG-99/);
-});
 
 test("linear: lookups read one issue (description and latest comments, cut) and search titles; none without a key", async () => {
   const { fetchFn, calls } = fakeLinear([

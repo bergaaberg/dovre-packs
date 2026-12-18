@@ -8,6 +8,7 @@ import { html } from "hono/html";
 import { Ago, BulkBar, Card, type Child, Confirm, ConfirmSubmit, Empty, Grid2, type Html, Item, KeyValues, List, markdown, Notice, PageHeader, Panel, Pick, Pill, safeUrl, Tabs, type Tone } from "dovre/pack.ts";
 import { type Filter, type Lists, overdue, whenOf } from "./lists.ts";
 import { KIND_LABEL, KIND_PREFIX, KINDS, PRIORITIES, type RecordKind, SEVERITIES, STATUSES } from "./parse.ts";
+import { RUN_LABEL, type RunState } from "./start.ts";
 import { type Activity, givenBy, label, META_KEYS, RELATIONS, type RelationKind, shortName, type Task, type TaskLink, type TaskRelation, type TaskRun } from "./store.ts";
 
 export const taskHref = (id: number, kind: RecordKind = "task") => `/tasks/${label(id, kind)}`;
@@ -25,7 +26,7 @@ const KIND_TONE: Record<RecordKind, Tone> = { task: "neutral", bug: "bad", pm: "
 /** Who as a person reads it: "you", or a name. */
 const whoText = (who: string, viewer: string) => (who === viewer ? "you" : shortName(who) || "someone");
 
-export type View = { today: string; viewer: string; /** Hosted: a team may share this cockpit, so tasks can be private. */ team: boolean; blocked?: ReadonlySet<number> };
+export type View = { today: string; viewer: string; /** Hosted: a team may share this cockpit, so tasks can be private. */ team: boolean; blocked?: ReadonlySet<number>; /** Agents' runs going or handed back, by task (0.8.0). */ runs?: ReadonlyMap<number, RunState> };
 
 // ── A task's row ──
 
@@ -67,10 +68,16 @@ const BULK = "tasks-bulk";
 /** A row's tickbox for the review's bulk buttons. */
 const pickOf = (t: Task) => Pick({ form: BULK, value: String(t.id), label: `Pick ${label(t.id, t.kind)}` });
 
+/** An agent's run on a row: starting, working, handed back (with its PR), done. */
+function runPill(r: RunState | undefined): Child {
+  if (!r) return "";
+  return Pill({ tone: r.status === "handed-off" ? "warn" : r.status === "done" ? "ok" : "accent", children: r.pr ? html`<a href="${safeUrl(r.pr)}" target="_blank" rel="noopener noreferrer">${RUN_LABEL[r.status]} · PR</a>` : RUN_LABEL[r.status], title: r.repo ? `${RUN_LABEL[r.status]} in ${r.repo}` : RUN_LABEL[r.status] });
+}
+
 export function taskRow(t: Task, v: View, back: string, o: { compact?: boolean; pick?: boolean } = {}): Html {
   const blocked = v.blocked?.has(t.id);
   const sev = t.meta.severity;
-  const pills = html`${t.kind !== "task" ? Pill({ tone: KIND_TONE[t.kind], children: KIND_PREFIX[t.kind] }) : ""}${blocked ? Pill({ tone: "bad", children: "blocked" }) : ""}${sev ? Pill({ tone: sev === "critical" || sev === "high" ? "bad" : "neutral", children: sev }) : ""}${t.status === "doing" ? Pill({ tone: "accent", children: "doing" }) : ""}${t.priority === "high" ? Pill({ tone: "neutral", children: "!high" }) : ""}${dueBit(t, v.today)}${reviewBit(t, v.today)}`;
+  const pills = html`${t.kind !== "task" ? Pill({ tone: KIND_TONE[t.kind], children: KIND_PREFIX[t.kind] }) : ""}${blocked ? Pill({ tone: "bad", children: "blocked" }) : ""}${sev ? Pill({ tone: sev === "critical" || sev === "high" ? "bad" : "neutral", children: sev }) : ""}${runPill(v.runs?.get(t.id)) || (t.status === "doing" ? Pill({ tone: "accent", children: "doing" }) : "")}${t.priority === "high" ? Pill({ tone: "neutral", children: "!high" }) : ""}${dueBit(t, v.today)}${reviewBit(t, v.today)}`;
   return Item({
     id: `task-${t.id}`,
     ...(o.pick ? { lead: pickOf(t) } : {}),
@@ -117,6 +124,11 @@ const ERRORS: Record<string, string> = {
   comment: "A comment needs some text.",
   pick: "Tick the tasks first, then press what to do with them.",
   rex: "Could not focus the task's Rex pane right now.",
+  "start-repo": "Give the repo the agent works in, as owner/name.",
+  "start-private": "A private task stays yours: an agent can't claim it. Share it first (untick Only I see it).",
+  "start-closed": "That task is closed: open it again to start an agent on it.",
+  "start-going": "An agent is already on it: wait for its handoff, or look at its run.",
+  "start-off": "Agents aren't on here, so there's nothing to start.",
 };
 export const errorOf = (code: unknown) => (typeof code === "string" && code in ERRORS ? ERRORS[code] : undefined);
 
@@ -318,6 +330,10 @@ export type DetailModel = View & {
   run?: TaskRun;
   detailActions?: Child[];
   canRex?: boolean;
+  /** The agent's run on it, as data (0.8.0). */
+  runState?: RunState;
+  /** The agents pack is on, so Start agent can open New agent. */
+  canStart?: boolean;
 };
 
 export function linkHref(l: TaskLink, forgeHost: string): string {
@@ -428,24 +444,47 @@ function relationsPanel(m: DetailModel): Html {
   });
 }
 
+/**
+ * Start agent (0.8.0) as one fragment of kit parts, for this page or any board: a POST to the
+ * task's own route, the repo it runs in, and a Confirm of `tasks.start`. Empty when it can't start.
+ */
+export function startAgentForm(t: Task, o: { canStart?: boolean; run?: RunState }): Html | "" {
+  if (!o.canStart || t.private || t.status === "done" || t.status === "dropped") return "";
+  if (o.run && (o.run.status === "running" || o.run.status === "starting")) return "";
+  return html`<form method="post" action="${taskHref(t.id, t.kind)}/start" class="tasks-start">
+<label class="field"><span class="label">Repo</span><input type="text" name="repo" value="${t.repo}" maxlength="160" placeholder="owner/name" required></label>
+<div class="buttons">${ConfirmSubmit({ label: o.run ? "Start another agent" : "Start agent", question: `Start an agent on ${label(t.id, t.kind)}? It opens New agent with the task's prompt, where you pick the harness and where it runs.`, kind: "tasks.start", primary: true })}</div>
+<p class="hint t3">The agent claims the task, works in a checkout of the repo, and hands back with its PR.</p>
+</form>`;
+}
+
+/** The run's state as rows: where it stands, its run page, its PR. */
+function runRows(r: RunState): [Child, Child][] {
+  const kv: [Child, Child][] = [["Agent", html`${Pill({ tone: r.status === "handed-off" ? "warn" : r.status === "done" ? "ok" : "accent", children: RUN_LABEL[r.status] })} ${Ago(r.at)}`]];
+  if (r.href) kv.push(["Run", html`<a href="${safeUrl(r.href)}">Open the session</a>`]);
+  if (r.pr) kv.push(["Pull request", html`<a href="${safeUrl(r.pr)}" target="_blank" rel="noopener noreferrer">${r.pr.replace(/^https:\/\/[^/]+\//, "")}</a>`]);
+  return kv;
+}
+
 function executionPanel(m: DetailModel): Html | "" {
   const run = m.run;
   const slots = m.detailActions ?? [];
-  if (!run && !slots.length) return "";
-  const kv: [Child, Child][] = [];
+  const start = startAgentForm(m.task, { canStart: m.canStart, run: m.runState });
+  if (!run && !slots.length && !start) return "";
+  const kv: [Child, Child][] = m.runState ? runRows(m.runState) : [];
   if (run?.repo) kv.push(["Repo", run.repo]);
   if (run?.issueNumber) kv.push(["Issue", `#${run.issueNumber}`]);
   if (run?.branch) kv.push(["Branch", run.branch]);
   if (run?.worktree) kv.push(["Worktree", run.worktree]);
-  if (run?.agent) kv.push(["Agent", run.agent]);
+  if (run?.agent) kv.push(["Harness", run.agent]);
   if (run?.pane) kv.push(["Rex pane", run.pane]);
   if (run?.claimedBy) kv.push(["Claimed by", run.claimedBy]);
   const rexBtn = run?.pane && run.repo && m.canRex
     ? Confirm({ action: `${taskHref(m.task.id, m.task.kind)}/rex/resume`, label: "Resume in Rex", question: "Focus this task's pane in Rex?", kind: "tasks.rex" })
     : "";
   return Panel({
-    title: "Execution & Rex",
-    children: html`${kv.length ? KeyValues(kv) : ""}${rexBtn ? html`<div class="buttons">${rexBtn}</div>` : ""}${slots}`,
+    title: "Agent",
+    children: html`${kv.length ? KeyValues(kv) : ""}${rexBtn ? html`<div class="buttons">${rexBtn}</div>` : ""}${start}${slots}`,
   });
 }
 
@@ -537,6 +576,11 @@ export function todayCard(o: View & { now: Task[]; inbox: number; overdue: numbe
   if (o.overdue) bits.push(html`<span class="tasks-late">${o.overdue} overdue</span>`);
   if (o.blockedCount) bits.push(html`<span class="tasks-late">${o.blockedCount} blocked</span>`);
   if (o.dueReview) bits.push(html`<a href="/tasks/decisions">${o.dueReview} review due</a>`);
+  const runs = [...(o.runs?.values() ?? [])];
+  const working = runs.filter((r) => r.status === "starting" || r.status === "running").length;
+  const back = runs.filter((r) => r.status === "handed-off").length;
+  if (working) bits.push(html`<span>${working} with agents</span>`);
+  if (back) bits.push(html`<span>${back} handed back</span>`);
   bits.push(html`<a href="/tasks">${o.inbox} in the inbox</a>`);
   return Card({
     id: "tasks-now",
@@ -568,6 +612,7 @@ export const styles = `
 .tasks-acts { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 8px; vertical-align: middle; }
 .tasks-acts button, .tasks-acts summary { font-size: var(--fs-xs); padding: 2px 7px; }
 .tasks-none { margin: 10px 14px; }
+.tasks-start { margin-top: 10px; }
 .tasks-done { margin: 8px 0 0; }
 .tasks-done > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-s); padding: 6px 0; }
 .tasks-comment { display: block; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); margin-top: 4px; }
