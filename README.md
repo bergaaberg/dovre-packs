@@ -34,6 +34,7 @@ Core (`bergaaberg/dovre`) ships with the built-in cockpit packs (`agents`, `assi
 | `themes` | **Themes** | `any` (Local & Hosted) | More themes for Settings → Look, beside Dovre's own: Moss (green light), Paper (high contrast light), Dusk (violet dark) and Granite (grey dark). Each is only palette tokens (`Pack.themes`, pack API 2.4): Dovre checks its contrast and writes its styles. No pages, settings or data. |
 | `releases` | **Releases** | `any` (Local & Hosted) | What shipped in your repos over the last 7, 14 or 30 days, by repo: merged PRs sorted by the conventional-commit type their titles start with, the releases and the tags with no release, and a changelog draft per repo to copy and edit. Shipped per week on Stats; releases and tags in search. Reads the forge's `shipped` (pack API 2.6); stores and writes nothing. | *(Optional)* `RELEASES_DAYS` |
 | `custom-app` | **Custom App Starter** | `any` (Local & Hosted) | Clean 3-file starter pack (`index.ts`, `data.ts`, `view.ts`) + hostile-input test suite. | *(Optional)* `CUSTOM_APP_URL` |
+| `launchpad` | **Launchpad** | `local-only` | Standardized dual-transport `AppOps` contract (`health()`, `ops()`, optional `lookup(q)` via Cloudflare service binding or HTTP fallback) and Day-0 project launchpad (`new` + `adopt` modes inspecting `wrangler.jsonc`/`wrangler.toml`) with CLI and `/launchpad` preview page. | *(None)* |
 
 ## Installing a Pack in 1 Command
 
