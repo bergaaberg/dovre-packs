@@ -38,8 +38,8 @@ function startCell(r: FlowRow, canStart: boolean): Child {
   const t = r.task;
   if (!canStart || t.private || (r.stage !== "ready" && r.stage !== "inbox")) return "";
   if (!REPO.test(t.repo))
-    return html`<a class="btn sm ghost" href="${href(t)}" data-peek-link title="Pick its repo on the task">Start agent…</a>`;
-  return html`<form method="post" action="${href(t)}/start" class="tasks-flow-start"><input type="hidden" name="repo" value="${t.repo}">${ConfirmSubmit({ label: "Start agent", question: `Start an agent on ${label(t.id, t.kind)} in ${t.repo}? New agent opens with the task's prompt.`, kind: "tasks.start" })}</form>`;
+    return html`<a class="btn sm ghost" href="${href(t)}" data-peek-link data-cmd="${`Start agent: ${label(t.id, t.kind)} ${t.title}`}" title="Pick its repo on the task">Start agent…</a>`;
+  return html`<form method="post" action="${href(t)}/start" class="tasks-flow-start"><input type="hidden" name="repo" value="${t.repo}">${ConfirmSubmit({ label: "Start agent", question: `Start an agent on ${label(t.id, t.kind)} in ${t.repo}? New agent opens with the task's prompt.`, kind: "tasks.start", cmd: `Start agent: ${label(t.id, t.kind)} ${t.title}` })}</form>`;
 }
 
 function agentCell(r: FlowRow): Child {

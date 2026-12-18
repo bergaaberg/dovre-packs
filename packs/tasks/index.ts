@@ -504,7 +504,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     kept: () => kept,
     manifest: {
       api: "2.11",
-      version: "0.8.0",
+      version: "0.8.1",
       id: ID,
       name: "Tasks",
       description: "Work & decision tracker of Dovre's own: tasks, bugs, initiatives (PM), architecture/business decisions (ADR/DEC), audits, links, agent runs started from a task (Start agent), and MCP tools.",

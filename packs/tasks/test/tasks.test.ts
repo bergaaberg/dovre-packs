@@ -1020,6 +1020,9 @@ test("Flow (0.8.0): every task by stage with its agent and PR, rows open beside 
   assert.match(rowOf(2), /is-ready/);
   assert.match(rowOf(2), /<form method="post" action="\/tasks\/T-2\/start" class="tasks-flow-start"><input type="hidden" name="repo" value="acme\/api">/);
   assert.match(rowOf(3), /<a class="btn sm ghost" href="\/tasks\/T-3" data-peek-link/, "no repo: its page asks for one");
+  // Ctrl K offers each Start by the task's name (0.8.1).
+  assert.match(rowOf(2), /data-cmd="Start agent: T-2 ready with a repo">Start agent<\/button>/);
+  assert.match(rowOf(3), /data-cmd="Start agent: T-3 no repo yet"/);
   assert.match(rowOf(4), /is-inbox/);
   assert.ok(page.indexOf('id="flow-1"') < page.indexOf('id="flow-2"'), "review before ready");
 

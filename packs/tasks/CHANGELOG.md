@@ -1,5 +1,9 @@
 # tasks
 
+## 0.8.1 — 2026-12-18
+
+- Start agent, on Flow's rows and on a task, is offered in Ctrl K under "On this page" (`Start agent: T-41 …`, core's `data-cmd`, pack API 2.15; an older core ignores it). Choosing it presses the button, so a kind set to ask twice still asks.
+
 ## 0.8.0 — 2026-12-18
 
 - **Flow** (`/tasks/flow`, first in the menu's Flow place): every task you can see on one board, with the agent on it and the PR it handed back, by stage: Review (handed back), Running, Ready, Blocked, Inbox, and Done this week. Stage tabs filter it (`?stage=`). A ready row with a repo starts an agent from the row (`tasks.start`, as on the task); one without opens the task to pick it.

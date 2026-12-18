@@ -454,7 +454,7 @@ export function startAgentForm(t: Task, o: { canStart?: boolean; run?: RunState 
   if (o.run && (o.run.status === "running" || o.run.status === "starting")) return "";
   return html`<form method="post" action="${taskHref(t.id, t.kind)}/start" class="tasks-start">
 <label class="field"><span class="label">Repo</span><input type="text" name="repo" value="${t.repo}" maxlength="160" placeholder="owner/name" required></label>
-<div class="buttons">${ConfirmSubmit({ label: o.run ? "Start another agent" : "Start agent", question: `Start an agent on ${label(t.id, t.kind)}? It opens New agent with the task's prompt, where you pick the harness and where it runs.`, kind: "tasks.start", primary: true })}</div>
+<div class="buttons">${ConfirmSubmit({ label: o.run ? "Start another agent" : "Start agent", question: `Start an agent on ${label(t.id, t.kind)}? It opens New agent with the task's prompt, where you pick the harness and where it runs.`, kind: "tasks.start", primary: true, cmd: `${o.run ? "Start another agent" : "Start agent"}: ${label(t.id, t.kind)}` })}</div>
 <p class="hint t3">The agent claims the task, works in a checkout of the repo, and hands back with its PR.</p>
 </form>`;
 }
