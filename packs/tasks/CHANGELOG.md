@@ -2,6 +2,8 @@
 
 ## 0.7.0 — 2026-12-18
 
+- **Start agent**: an open, shared task has a Start agent button (on its page, as `startAgentForm`, a fragment of kit parts any board can use). It posts to `/tasks/:id/start` (`tasks.start` on Settings → Writes), which re-checks the task, marks it doing, records the run as starting and opens core's New agent page with the task's prompt, where you pick the harness and where it runs (this Mac, a sandbox, a paired Mac). The prompt has the agent claim the task (`tasks_claim`: the run is then running, with its run id) and hand it back (`tasks_handoff`: its PR, and done or not).
+- The run's state is data on the task (`tasks_runs`: status, run id, PR, started), read by `runStateOf`: rows show "agent working" or "handed back · PR", the task's Agent panel links the session and the PR, and Today's card counts tasks with agents and handed back. Needs the agents pack (`uses: ["agents"]`).
 - Drops the Bino cards (create, status, schedule, edit, comment) and the page descriptions Bino read (Bino is gone from Dovre, pack API 2.14). The pages, MCP tools and lookups do all of it.
 
 ## 0.6.0 — 2026-12-16

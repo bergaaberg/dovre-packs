@@ -23,8 +23,19 @@ export const META_KEYS = ["acceptance", "severity", "repro", "component", "goal"
 export type MetaKey = (typeof META_KEYS)[number];
 export type TaskMeta = Partial<Record<MetaKey, string>>;
 
+/** Where an agent's run on a task stands (0.8.0): started from the task, claimed by the agent, handed back, done. */
+export const RUN_STATUSES = ["starting", "running", "handed-off", "done"] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number] | "";
+
 export type TaskRun = {
   taskId: number;
+  /** "" for a run record from before 0.8.0, or one only claimed by hand. */
+  status: RunStatus;
+  /** Core's run id (the agent turn that claimed it), for its page. */
+  runId: string;
+  /** The PR it handed back, https only. */
+  pr: string;
+  startedAt: number | null;
   repo: string;
   issueNumber: number | null;
   checkout: string;
@@ -98,6 +109,10 @@ export const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS tasks_relations (src_id INTEGER NOT NULL, dst_id INTEGER NOT NULL, rel TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (src_id, dst_id, rel))`,
   `CREATE INDEX IF NOT EXISTS tasks_relations_dst ON tasks_relations (dst_id, rel)`,
   `CREATE TABLE IF NOT EXISTS tasks_runs (task_id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', issue_number INTEGER, checkout TEXT NOT NULL DEFAULT '', worktree TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', machine TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', pane TEXT NOT NULL DEFAULT '', publish_key TEXT, claimed_by TEXT NOT NULL DEFAULT '', claimed_at INTEGER, updated_at INTEGER NOT NULL)`,
+  `ALTER TABLE tasks_runs ADD COLUMN status TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE tasks_runs ADD COLUMN run_id TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE tasks_runs ADD COLUMN pr TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE tasks_runs ADD COLUMN started_at INTEGER`,
 ];
 
 // ── Ids: T-42, BUG-42, PM-42, ADR-42, DEC-42, AUD-42 ──
@@ -545,10 +560,20 @@ type RunRow = {
   task_id: number; repo: string; issue_number: number | null; checkout: string; worktree: string; branch: string;
   machine: string; agent: string; session: string; pane: string; publish_key: string | null;
   claimed_by: string; claimed_at: number | null; updated_at: number;
+  status?: string | null; run_id?: string | null; pr?: string | null; started_at?: number | null;
 };
+
+const statusOf = (s: unknown): RunStatus => ((RUN_STATUSES as readonly string[]).includes(String(s)) ? (s as RunStatus) : "");
+/** A PR link as kept: https only, else nothing. */
+const prOf = (s: unknown) => (typeof s === "string" && /^https:\/\/[^\s"'<>]{1,290}$/.test(s.trim()) ? s.trim() : "");
+const runIdOf = (s: unknown) => (typeof s === "string" && /^[\w-]{1,80}$/.test(s) ? s : "");
 
 const runRowOf = (r: RunRow): TaskRun => ({
   taskId: Number(r.task_id),
+  status: statusOf(r.status),
+  runId: runIdOf(r.run_id),
+  pr: prOf(r.pr),
+  startedAt: r.started_at == null ? null : Number(r.started_at),
   repo: r.repo ?? "",
   issueNumber: r.issue_number == null ? null : Number(r.issue_number),
   checkout: r.checkout ?? "",
@@ -573,6 +598,10 @@ export async function upsertRun(db: D1, taskId: number, patch: Partial<Omit<Task
   const cur = await runOf(db, taskId);
   const next: TaskRun = {
     taskId,
+    status: patch.status !== undefined ? statusOf(patch.status) : (cur?.status ?? ""),
+    runId: patch.runId !== undefined ? runIdOf(patch.runId) : (cur?.runId ?? ""),
+    pr: patch.pr !== undefined ? prOf(patch.pr) : (cur?.pr ?? ""),
+    startedAt: patch.startedAt !== undefined ? patch.startedAt : (cur?.startedAt ?? null),
     repo: patch.repo !== undefined ? repoOf(patch.repo) : (cur?.repo ?? ""),
     issueNumber: patch.issueNumber !== undefined ? patch.issueNumber : (cur?.issueNumber ?? null),
     checkout: patch.checkout !== undefined ? clean(patch.checkout, 140) : (cur?.checkout ?? ""),
@@ -589,18 +618,28 @@ export async function upsertRun(db: D1, taskId: number, patch: Partial<Omit<Task
   };
   await db
     .prepare(
-      `INSERT INTO tasks_runs (task_id, repo, issue_number, checkout, worktree, branch, machine, agent, session, pane, publish_key, claimed_by, claimed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO tasks_runs (task_id, repo, issue_number, checkout, worktree, branch, machine, agent, session, pane, publish_key, claimed_by, claimed_at, updated_at, status, run_id, pr, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(task_id) DO UPDATE SET
          repo = excluded.repo, issue_number = excluded.issue_number, checkout = excluded.checkout,
          worktree = excluded.worktree, branch = excluded.branch, machine = excluded.machine,
          agent = excluded.agent, session = excluded.session, pane = excluded.pane,
          publish_key = excluded.publish_key, claimed_by = excluded.claimed_by, claimed_at = excluded.claimed_at,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at, status = excluded.status, run_id = excluded.run_id,
+         pr = excluded.pr, started_at = excluded.started_at`,
     )
-    .bind(next.taskId, next.repo, next.issueNumber, next.checkout, next.worktree, next.branch, next.machine, next.agent, next.session, next.pane, next.publishKey, next.claimedBy, next.claimedAt, next.updatedAt)
+    .bind(next.taskId, next.repo, next.issueNumber, next.checkout, next.worktree, next.branch, next.machine, next.agent, next.session, next.pane, next.publishKey, next.claimedBy, next.claimedAt, next.updatedAt, next.status, next.runId, next.pr, next.startedAt)
     .run();
   return next;
+}
+
+/** The runs that are going or handed back (not done, not plain claims), for rows and Today: a month at most. */
+export async function liveRuns(db: D1, now: number): Promise<TaskRun[]> {
+  const { results } = await db
+    .prepare("SELECT * FROM tasks_runs WHERE status IN ('starting', 'running', 'handed-off') AND updated_at > ? ORDER BY updated_at DESC LIMIT 200")
+    .bind(now - 30 * 86_400_000)
+    .all<RunRow>();
+  return (results ?? []).map(runRowOf);
 }
 
 type HurvenRow = {

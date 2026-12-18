@@ -5,11 +5,11 @@
  * Lists (/tasks: Now, Next, Waiting, Inbox, Later), a task's page (/tasks/T-42: fields, Markdown
  * notes, links, activity and comments), a weekly review with tickboxes for several at once, j and k
  * down and up any list, a quick-add line read as I type, a Today card, a dock, needs for what's
- * overdue, due today or tomorrow, or newly handed to someone (hosted), and Bino: lines about the shared tasks, lookups (list,
- * search, one task) and acts (create, status, schedule, edit, comment) behind the confirm card.
+ * overdue, due today or tomorrow, or newly handed to someone (hosted), Start agent on a shared task
+ * (start.ts), and for agents: lines about the shared tasks, lookups (list, search, one task) and MCP tools.
  *
  * It takes My list's place (`replaces: ["todo"]`): while it's on, My list is held off, and what
- * reads My list (Bino, search, New work's "Also put it on My list", Slack's saved messages) reads
+ * reads My list (search, New work's "Also put it on My list", Slack's saved messages) reads
  * and adds to Tasks through its `list` share. My list's items come over in one click, once; other
  * packs' proposals for My list (`todo.proposals`) show on /tasks.
  *
@@ -19,13 +19,14 @@
  * come from Bino's Durable Object), so they never show a private task.
  */
 import type { Context } from "hono";
-import { type AppEnv, Empty, type ListShare, type LookupKind, type Pack, type PackContext, type PackNeed, type PackOrient, type PackTool, type RefRule, safeUrl, strictOrigin, within } from "dovre/pack.ts";
+import { type AgentShare, type AppEnv, Empty, type ListShare, type LookupKind, type Pack, type PackContext, type PackNeed, type PackOrient, type PackTool, type RefRule, safeUrl, strictOrigin, within } from "dovre/pack.ts";
 import { buildTaskContext, exportRecords } from "./context.ts";
 import { areasOf, auditsOf, blockedIds, bucketOf, decisionsOf, filtered, initiativesOf, isOpen, late, lineOf, listsOf, nextWeek, peopleOf, reviewDue, reviewOf, whenOf, type Filter } from "./lists.ts";
 import { addDays, clean, dateFrom, dayOf, isoDate, isKind, isPriority, isStatus, KIND_LABEL, parseQuick, type RecordKind, type Parsed, type Status } from "./parse.ts";
 import { SCRIPT } from "./script.ts";
+import { going, REPO, runStateOf, startPrompt } from "./start.ts";
 import {
-  type Activity, activityOf, addActivity, addComment, addRelation, allRelations, childrenOf, cleanMeta, createTask, getTask, givenBy, hurvenPendingCount, idOf, importHurven, importTodos, isRelation, label, linkOf, listItemOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, META_KEYS, MIGRATIONS, type NewTask, notImported, type Patch, relationsFor, removeRelation, runOf, searchTasks, shortName, type Task, type TaskRelation, updateTask, upsertRun, viewerOf, visibleTo,
+  type Activity, activityOf, addActivity, addComment, addRelation, allRelations, childrenOf, cleanMeta, createTask, getTask, givenBy, hurvenPendingCount, idOf, importHurven, importTodos, isRelation, label, linkOf, listItemOf, loadKept, MAX_COMMENT, MAX_LINKS, MAX_NOTES, META_KEYS, MIGRATIONS, type NewTask, notImported, type Patch, relationsFor, liveRuns, removeRelation, runOf, searchTasks, shortName, type Task, type TaskRelation, type TaskRun, updateTask, upsertRun, viewerOf, visibleTo,
 } from "./store.ts";
 import { auditPage, backOf, decisionsPage, detailPage, dockView, errorOf, initiativesPage, listsPage, type ResolvedRelation, reviewPage, styles, taskHref, todayCard, type View } from "./view.ts";
 
@@ -103,11 +104,14 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
   const now = opts.now ?? Date.now;
   let kept: Task[] = [];
   let rels: TaskRelation[] = [];
+  /** Runs going or handed back, by task: for rows and Today. */
+  let runs = new Map<number, TaskRun>();
   const today = (ctx: PackContext) => dayOf(now(), ctx.env.TZ_NAME);
   const reload = async (ctx: PackContext) => {
-    const [items, relations] = await Promise.all([loadKept(ctx.db, now()), allRelations(ctx.db).catch(() => [] as TaskRelation[])]);
+    const [items, relations, live] = await Promise.all([loadKept(ctx.db, now()), allRelations(ctx.db).catch(() => [] as TaskRelation[]), liveRuns(ctx.db, now()).catch(() => [] as TaskRun[])]);
     kept = items;
     rels = relations;
+    runs = new Map(live.map((r) => [r.taskId, r]));
     return kept;
   };
   /** Fresh from the database within the page's budget, else what memory has. */
@@ -138,7 +142,17 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
     return t && visibleTo(t, viewer) ? t : undefined;
   };
 
-  const viewOf = (ctx: PackContext, viewer: string): View => ({ today: today(ctx), viewer, team: ctx.hosted, blocked: blockedIds(kept, rels) });
+  /** Core's agent pages, while the agents pack is on (`uses: ["agents"]`). */
+  const agentOf = (ctx: PackContext): AgentShare | undefined => ctx.required("agents", "agent");
+  const viewOf = (ctx: PackContext, viewer: string): View => {
+    const agent = agentOf(ctx);
+    const states = new Map<number, NonNullable<ReturnType<typeof runStateOf>>>();
+    for (const [id, r] of runs) {
+      const st = runStateOf(r, agent);
+      if (st) states.set(id, st);
+    }
+    return { today: today(ctx), viewer, team: ctx.hosted, blocked: blockedIds(kept, rels), runs: states };
+  };
 
   const repoShort = (s: string) => s.split("/").pop()?.toLowerCase() ?? s.toLowerCase();
   const matchesScope = (t: Task, filter: { repo?: string; area?: string; kind?: RecordKind }): boolean => {
@@ -406,7 +420,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         const machine = clean(args.machine, 80);
         const pane = clean(args.pane, 120);
         if (machine || runRepo || pane || who) {
-          await upsertRun(ctx.db, current.id, { machine, repo: runRepo, pane, agent: who, claimedBy: who, claimedAt: at }, at);
+          await upsertRun(ctx.db, current.id, { machine, repo: runRepo, pane, agent: who, claimedBy: who, claimedAt: at, status: "running", runId: call.run }, at);
         }
         await addActivity(ctx.db, current.id, who, "claimed", call.repo ? `in ${call.repo}` : "", note || null, at);
         await ctx.logged({ kind: "status", target: label(current.id, current.kind), detail: `claimed by ${who}`.slice(0, 200), ok: true });
@@ -438,6 +452,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         const summary = typeof args.summary === "string" ? args.summary.replace(/\r\n?/g, "\n").trim().slice(0, 3500) : "";
         if (!summary) return { text: "Give a handoff summary.", error: true };
         const patch: Patch = {};
+        let prLink = "";
         if (args.status !== undefined) {
           const st = clean(args.status, 20).toLowerCase();
           if (st !== "next" && st !== "waiting" && st !== "done") return { text: "Status must be next, waiting, or done.", error: true };
@@ -451,6 +466,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
           const rawPr = clean(args.pr, 300);
           const prUrl = rawPr ? safeUrl(rawPr) : "";
           if (!prUrl || !prUrl.startsWith("https://")) return { text: "PR link must be an https:// URL.", error: true };
+          prLink = prUrl;
           if (!t.links.some((l) => l.ref === prUrl) && t.links.length < MAX_LINKS) {
             patch.links = [...t.links, { kind: "url", ref: prUrl, label: "PR" }];
           }
@@ -466,11 +482,14 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
         } else {
           await ctx.db.prepare("UPDATE tasks_items SET updated_at = ? WHERE id = ?").bind(at, current.id).run();
         }
-        if (patch.status && patch.status !== "doing") {
-          const existingRun = await runOf(ctx.db, current.id).catch(() => undefined);
-          if (existingRun) {
-            await upsertRun(ctx.db, current.id, { claimedBy: "", claimedAt: null }, at);
-          }
+        const existingRun = await runOf(ctx.db, current.id).catch(() => undefined);
+        if (existingRun) {
+          const released = !!patch.status && patch.status !== "doing";
+          await upsertRun(ctx.db, current.id, {
+            ...(released ? { claimedBy: "", claimedAt: null } : {}),
+            ...(existingRun.status ? { status: patch.status === "done" ? "done" : "handed-off" } : {}),
+            ...(prLink ? { pr: prLink } : {}),
+          }, at);
         }
         await addActivity(ctx.db, current.id, who, "handoff", changed.join("; ").slice(0, 500), summary, at);
         await ctx.logged({ kind: "comment", target: label(current.id, current.kind), detail: `handoff by ${who}`.slice(0, 200), ok: true });
@@ -487,7 +506,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       version: "0.7.0",
       id: ID,
       name: "Tasks",
-      description: "Work & decision tracker of Dovre's own: tasks, bugs, initiatives (PM), architecture/business decisions (ADR/DEC), audits, links, execution runs, and Bino/MCP tools.",
+      description: "Work & decision tracker of Dovre's own: tasks, bugs, initiatives (PM), architecture/business decisions (ADR/DEC), audits, links, agent runs started from a task (Start agent), and MCP tools.",
       domain: "work",
       answers: ["tasks:head"],
       execution: "any",
@@ -495,7 +514,8 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       rex: true,
       // In My list's place: what reads My list reads Tasks, and Tasks still reads it to bring its items over.
       replaces: ["todo"],
-      uses: ["todo"],
+      // Core's agent pages, for Start agent (0.8.0).
+      uses: ["todo", "agents"],
       everyMs: 60_000,
       rings: [
         { kind: "tasks-overdue", label: "A task is overdue", hint: "Once per task, the first time it's past its due day", off: true },
@@ -511,6 +531,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
       { kind: "comment", label: "Comment on a task" },
       { kind: "relation", label: "Link related work items, blockers, or decisions" },
       { kind: "rex", label: "Resume an attached Rex session from a task" },
+      { kind: "start", label: "Start an agent on a task (it opens New agent with the task's prompt)" },
       { kind: "import", label: "Copy My list's or Hurven's items into Tasks" },
     ],
     migrations: MIGRATIONS,
@@ -667,6 +688,7 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
           viewer: who,
           team: ctx.hosted,
           blocked,
+          runs: viewOf(ctx, who).runs,
           now: nowOf(mine, day),
           inbox: mine.filter((t) => t.status === "inbox").length,
           overdue: mine.filter((t) => late(t, day)).length,
@@ -901,6 +923,8 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
             run,
             detailActions,
             canRex: !!ctx.rex,
+            runState: runStateOf(run, agentOf(ctx)),
+            canStart: !!agentOf(ctx),
             error: errorOf(c.req.query("e")),
             forgeHost: ctx.forge()?.host || "github.com",
           }),
@@ -1001,6 +1025,34 @@ export function createTasksPack(opts: { now?: () => number } = {}): Pack & { kep
           await wrote(ctx);
         }
         return c.redirect(taskHref(t.id, t.kind), 303);
+      });
+
+      /**
+       * Start agent (0.8.0): re-checked (shared, open, not already going), recorded as starting and
+       * logged, then core's New agent page with the task's prompt, where I pick the harness and where.
+       */
+      app.post("/tasks/:id/start", strictOrigin, async (c) => {
+        const viewer = who(c);
+        const f = await formOf(c);
+        const t = await findFor(ctx, c.req.param("id"), viewer);
+        if (!t) return c.redirect("/tasks?e=gone", 303);
+        const here = taskHref(t.id, t.kind);
+        const agent = agentOf(ctx);
+        if (!agent) return c.redirect(withError(here, "start-off"), 303);
+        if (t.private) return c.redirect(withError(here, "start-private"), 303);
+        if (!isOpen(t)) return c.redirect(withError(here, "start-closed"), 303);
+        const repo = clean(f.repo ?? t.repo, 160);
+        if (!REPO.test(repo)) return c.redirect(withError(here, "start-repo"), 303);
+        const at = now();
+        const run = await runOf(ctx.db, t.id).catch(() => undefined);
+        if (going(run, at)) return c.redirect(withError(here, "start-going"), 303);
+        let current = t;
+        if (t.status !== "doing") current = (await updateTask(ctx.db, t, { status: "doing" }, viewer, at)).task;
+        await upsertRun(ctx.db, current.id, { status: "starting", repo, runId: "", pr: "", startedAt: at, agent: "", claimedBy: viewer || "me", claimedAt: at }, at);
+        await addActivity(ctx.db, current.id, viewer, "started an agent", `in ${repo}`, null, at);
+        await log(ctx, "start", current, true);
+        await wrote(ctx);
+        return c.redirect(agent.start({ prompt: startPrompt(current), repo }), 303);
       });
 
       app.post("/tasks/:id/rex/resume", strictOrigin, async (c) => {
