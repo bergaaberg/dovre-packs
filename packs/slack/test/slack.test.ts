@@ -167,44 +167,6 @@ test("slack: a missing or bad token says so; channels must be configured", async
   assert.match(dying.kept()!.error!, /invalid_auth/);
 });
 
-test("slack: the send act re-checks the channel, posts, and logs without the body", async () => {
-  const { fetchFn, sent } = fakeSlack();
-  const { db, inserts } = fakeDb();
-  const pack = createSlackPack({ fetchFn });
-  const ctx = testContext({ env: ENV, db });
-  await pack.refresh!(ctx);
-  const act = pack.acts!(ctx)[0]!;
-  assert.match(String(act.inputs({ channel: "general" }, undefined, ctx)), /name="channel" value="general".*name="text".*name="thread"/s);
-  // Not a watched channel: refused before anything is sent.
-  const refused = await act.run({ channel: "secret-side-channel", text: "hi" }, {}, ctx);
-  assert.equal(refused.ok, false);
-  assert.match(refused.ok === false ? refused.error : "", /not a watched channel/);
-  assert.equal(sent.length, 0);
-  // A watched one: sent with the token in the header, logged with only the channel.
-  const done = await act.run({ channel: "#general", text: "deploying now", thread: "1770000000.000100" }, {}, ctx);
-  assert.equal(done.ok, true);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0]!.auth, "Bearer xoxp-fake");
-  assert.equal(sent[0]!.body.channel, "C1");
-  assert.equal(sent[0]!.body.thread_ts, "1770000000.000100");
-  const logged = inserts.find((i) => i.sql.includes("actions"));
-  assert.ok(logged, "the send is logged");
-  assert.ok(!JSON.stringify(logged!.binds).includes("deploying now"), "the body is never logged");
-  // A channel Slack no longer knows: refused and logged as failed.
-  const failing = fakeSlack();
-  const { db: db3, inserts: inserts3 } = fakeDb();
-  const gone = createSlackPack({
-    fetchFn: (async (input: string | URL | Request, init?: RequestInit) =>
-      String(input).includes("/conversations.info?")
-        ? new Response(JSON.stringify({ ok: false, error: "channel_not_found" }), { headers: { "content-type": "application/json" } })
-        : failing.fetchFn(input, init)) as typeof fetch,
-  });
-  const ctx3 = testContext({ env: ENV, db: db3 });
-  await gone.refresh!(ctx3);
-  const failed = await gone.acts!(ctx3)[0]!.run({ channel: "general", text: "hi" }, {}, ctx3);
-  assert.equal(failed.ok, false);
-  assert.ok(inserts3.some((i) => i.sql.includes("actions") && i.binds[4] === 0));
-});
 
 test("slack: channels past the first page of conversations.list are found, and an unlisted ID is asked for directly", async () => {
   const calls: string[] = [];

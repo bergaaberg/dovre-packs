@@ -1,5 +1,9 @@
 # wasm-canary
 
+## 1.3.1 — 2026-12-18
+
+- Drops the page description Bino read (`about`, retired in pack API 2.14).
+
 ## 1.3.0 — 2026-11-13
 
 - DuckDB runs on several threads (dovre#304). The page is cross-origin isolated (core's `isolated`, pack API 2.2), so it loads DuckDB's threads build (`duckdb-coi.wasm`, 36 MB, R2's hosted too, with its worker and the worker each thread runs) and opens it with up to 8 threads. Where the page isn't isolated it falls back to the one-thread build, and the status line says which ran. Needs core API 2.2.

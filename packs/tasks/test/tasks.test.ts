@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { type AppEnv, type D1, html, type ListItem, type ListShare, type Pack, type PackContext } from "dovre/pack.ts";
 import { assertFragment, assertInert, HOSTILE, openDb, packApp, testContext, testList } from "dovre/pack-testing.ts";
 import { createTasksPack, newTaskOf, opPatch, previewOf } from "../index.ts";
-import { blockedIds, bucketOf, filtered, listsOf, peopleOf, reviewDue, reviewOf } from "../lists.ts";
+import { blockedIds, bucketOf, filtered, listsOf, peopleOf, reviewOf } from "../lists.ts";
 import { addDays, dateFrom, dayOf, isoDate, parseQuick, readDate } from "../parse.ts";
 import { activityOf, addComment, addRelation, allRelations, createTask, getTask, hurvenPendingCount, idOf, importHurven, importTodos, label, linkOf, loadKept, MIGRATIONS, notImported, relationsFor, runOf, searchTasks, type Task, updateTask, upsertRun } from "../store.ts";
 import { SCRIPT } from "../script.ts";
@@ -320,7 +320,6 @@ test("pack: bino, needs, pulse, finds and lookups never show a private task", as
   assert.ok(JSON.stringify(pack.finds!({ ...ctx, viewer: () => "ann@acme.no" })).includes("SECRET"), "its maker finds it");
   assert.ok(!JSON.stringify(pack.finds!({ ...ctx, viewer: () => "bob@acme.no" })).includes("SECRET"));
   assert.ok(!JSON.stringify(pack.brief!(ctx)).includes("SECRET"));
-  assert.equal(await pack.about!(ctx, "/tasks/T-2"), "A task (private, or not loaded).");
   const look = Object.fromEntries(pack.lookups!(ctx).map((l) => [l.kind, l]));
   for (const [kind, args] of [["list", {}], ["list", { status: "doing" }], ["list", { due: "overdue" }], ["search", { q: "SECRET" }], ["search", { q: "overdue" }], ["task", { id: "T-2" }]] as const) {
     const out = await look[kind]!.run({ ...args }, ctx);
@@ -423,45 +422,6 @@ test("pack: Today's card is for whoever's looking", async () => {
   assertFragment("card", await card("ann@acme.no"));
 });
 
-test("acts: each re-checks, refuses and logs", async () => {
-  const { d, pack, ctx } = await seeded();
-  const acts = Object.fromEntries(pack.acts!(ctx).map((a) => [a.kind, a]));
-  assert.deepEqual(Object.keys(acts), ["create", "status", "schedule", "edit", "comment"]);
-  const logged = async () => (await d.prepare("SELECT kind, target, ok, error, detail FROM actions ORDER BY id").all<{ kind: string; target: string; ok: number; error: string | null; detail: string | null }>()).results as { kind: string; target: string; ok: number; error: string | null; detail: string | null }[];
-
-  const made = await acts.create!.run({ title: "write report fri #work !high", notes: "n" }, {}, ctx);
-  assert.deepEqual(made, { ok: true, done: "Added T-4", href: "/tasks/T-4" });
-  const t4 = await getTask(d, 4);
-  assert.equal(t4?.scheduled, TODAY);
-  assert.equal(t4?.area, "work");
-  assert.equal((await acts.create!.run({ title: "x", due: "someday-ish" }, {}, ctx)).ok, false);
-
-  assert.equal((await acts.status!.run({ task: "T-99", status: "done" }, {}, ctx)).ok, false, "no such task");
-  const priv = await acts.status!.run({ task: "T-2", status: "done" }, {}, ctx);
-  assert.equal(priv.ok, false, "a private task isn't the local person's when someone else made it");
-  assert.equal((await getTask(d, 2))?.status, "doing", "and nothing was written");
-  assert.equal((await acts.status!.run({ task: "T-3", status: "doing" }, {}, ctx)).ok, false, "already there");
-  assert.equal((await acts.status!.run({ task: "T-3", status: "finished" }, {}, ctx)).ok, false, "no such status");
-  assert.deepEqual(await acts.status!.run({ task: "t3", status: "done" }, {}, ctx), { ok: true, done: "Moved T-3 to done", href: "/tasks/T-3" });
-
-  assert.equal((await acts.schedule!.run({ task: "T-3", scheduled: "tomorrow" }, {}, ctx)).ok, false, "done: let it be");
-  assert.deepEqual(await acts.schedule!.run({ task: "T-1", scheduled: "next week", due: "none" }, {}, ctx), { ok: true, done: "T-1: do Mon 9 Nov", href: "/tasks/T-1" });
-  assert.equal((await acts.schedule!.run({ task: "T-1", scheduled: "next week" }, {}, ctx)).ok, false, "unchanged");
-
-  assert.equal((await acts.edit!.run({ task: "T-1" }, {}, ctx)).ok, false, "nothing to change");
-  assert.equal((await acts.edit!.run({ task: "T-1", assignee: "maria", priority: "high" }, {}, ctx)).ok, true);
-  assert.equal((await getTask(d, 1))?.assignee, "maria");
-  assert.equal((await acts.comment!.run({ task: "T-1", text: "on it" }, {}, ctx)).ok, true);
-  assert.equal((await acts.comment!.run({ task: "T-3", text: "late" }, {}, ctx)).ok, false, "done tasks take no comments");
-
-  const log = await logged();
-  assert.ok(log.some((l) => l.kind === "tasks.status" && l.target === "T-99 to done" && !l.ok));
-  assert.ok(log.some((l) => l.kind === "tasks.status" && l.target === "T-2 to done" && !l.ok));
-  assert.ok(log.some((l) => l.kind === "tasks.create" && l.ok && l.detail === "write report"));
-  assert.ok(log.some((l) => l.kind === "tasks.comment" && l.ok));
-  assert.ok(!JSON.stringify(log).includes("SECRET"));
-  assert.ok(!JSON.stringify(log).includes("on it"), "never the comment's text");
-});
 
 test("routes: quick-add, a task's page, the buttons, the Origin guard, hostile titles", async () => {
   const pack = createTasksPack();

@@ -1,5 +1,9 @@
 # markdown
 
+## 1.1.5 — 2026-12-18
+
+- Drops the page description Bino read (`about`, retired in pack API 2.14).
+
 ## 1.1.4 — 2026-11-14
 
 - First run suggests it to analysts who share results as docs. Nothing changes in what it does.

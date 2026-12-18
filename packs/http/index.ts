@@ -83,7 +83,7 @@ export function createHttpPack(opts: CreateHttpPackOpts = {}): Pack & { history(
     manifest: {
       api: "2.0",
       db: "raw",
-      version: "1.2.2",
+      version: "1.2.3",
       id: "http",
       name: "HTTP client",
       description: "Send HTTP requests from this machine; saved per repo as .http files, with environments and secrets bound to hosts.",
@@ -112,7 +112,6 @@ export function createHttpPack(opts: CreateHttpPackOpts = {}): Pack & { history(
 
     pages: () => [{ title: "HTTP client", href: "/http", icon: "↗", about: "Send HTTP requests, saved as .http files", also: ["http", "rest", "api", "curl", "postman", "request"] }],
 
-    about: (_ctx, path) => (path.startsWith("/http") ? "The HTTP client (requests and responses aren't shared)." : undefined),
 
     slots: () => ({
       "actions.what": ({ kind }) => (kind === "http.send" ? "Sent an HTTP request" : kind === "http.run" ? "Ran HTTP requests as a test (cases or a story)" : kind === "http.agentRun" ? "An agent ran an HTTP story" : kind === "http.save" ? "Saved an HTTP request to a repo" : undefined),

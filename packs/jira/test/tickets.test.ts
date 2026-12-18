@@ -342,34 +342,8 @@ test("tickets: New work lists where a ticket can go, search offers New ticket, t
   const none = mounted({ env: { ...restOn, TICKET_PROJECTS: "" } });
   assert.equal(String(none.pack.slots!(none.ctx)["work.new"]!({})), "");
   assert.deepEqual(none.pack.finds!(none.ctx), []);
-  assert.deepEqual(none.pack.acts!(none.ctx), []);
 });
 
-test("tickets: Bino's card asks before it creates, files through the same checks with Jira's defaults, and says when the form is needed", async () => {
-  const rest = fakeRest(devRest({ "POST /rest/api/3/issue": { key: "DEV-20" } }));
-  const { pack, ctx, logged } = mounted({ env: restOn, fetchFn: rest.fetchFn });
-  const [act] = pack.acts!(ctx);
-  assert.equal(act!.kind, "ticket");
-  assert.ok(!act!.oneClick, "a write to Jira asks again first");
-  assert.match(act!.when, /one of DEV/);
-  const card = String(act!.inputs({ project: "dev", type: "story", summary: H, description: H }, undefined, ctx));
-  inert(card);
-  assert.match(card, /<option value="DEV" selected>DEV<\/option>/);
-
-  const r = await act!.run({ project: "DEV", type: "story", summary: "Fra Bino", description: "Kort." }, {}, ctx);
-  assert.deepEqual(r, { ok: true, done: "Created DEV-20", href: `https://${SITE}/browse/DEV-20` });
-  assert.deepEqual(rest.calls.find((c) => c.method === "POST")!.body, {
-    fields: { project: { key: "DEV" }, issuetype: { id: "10255" }, summary: "Fra Bino", description: adf("Kort."), priority: { id: "10008" }, customfield_10476: { id: "10602" } },
-  }, "the type found by name; the rest on Jira's defaults");
-  assert.deepEqual(logged.map((a) => [a.kind, a.target, a.ok]), [["ticket-create", "DEV-20", true]]);
-
-  assert.deepEqual(await act!.run({ project: "EVIL", summary: "x" }, {}, ctx), { ok: false, error: "Tickets go to DEV." });
-  const epic = await act!.run({ project: "DEV", type: "Epic", summary: "x" }, {}, ctx);
-  assert.equal(epic.ok, false);
-  assert.match((epic as { error: string }).error, /Jira requires Team for a Epic/);
-  assert.equal(rest.calls.filter((c) => c.method === "POST").length, 1, "nothing more was created");
-  assert.deepEqual(mounted({ env: restOn, hosted: true }).pack.acts!(mounted({ env: restOn, hosted: true }).ctx), [], "hosted, Bino proposes nothing");
-});
 
 test("tickets: the pack lists its write kind; the preview's Create is one click by default and asks twice when Settings says so (#104)", async () => {
   const pack = createJiraPack({ fetchFn: fakeRest(devRest({})).fetchFn });

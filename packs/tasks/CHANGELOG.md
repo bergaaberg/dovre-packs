@@ -1,5 +1,9 @@
 # tasks
 
+## 0.7.0 — 2026-12-18
+
+- Drops the Bino cards (create, status, schedule, edit, comment) and the page descriptions Bino read (Bino is gone from Dovre, pack API 2.14). The pages, MCP tools and lookups do all of it.
+
 ## 0.6.0 — 2026-12-16
 
 - Bespoke Work & Decision tracker (`task` `T-`, `bug` `BUG-`, `pm` `PM-`, `adr` `ADR-`, `decision` `DEC-`, `audit` `AUD-`) with quick-add prefixes (`bug:`, `pm:`, `init:`, `adr:`, `dec:`, `audit:`) and `review <date>`

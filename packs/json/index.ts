@@ -98,7 +98,7 @@ export function createJsonPack(opts: { now?: () => number } = {}): Pack {
   return {
     manifest: {
       api: "2.0",
-      version: "1.0.3",
+      version: "1.0.4",
       id: "json",
       name: "JSON tools",
       description: "Format, validate, browse, query, diff and convert JSON (YAML, TypeScript types, JSON Schema); decode JWTs, base64, URL-encoding and Unix times. Runs in the request; nothing is sent anywhere.",
@@ -120,7 +120,6 @@ export function createJsonPack(opts: { now?: () => number } = {}): Pack {
       { title: "JSON: convert", href: "/json/convert", icon: "{}", about: "JSON to YAML or TOML and back; TypeScript types or a JSON Schema from a sample", also: ["yaml", "toml", "typescript", "types", "interface", "json schema", "convert"] },
       { title: "JSON: decode", href: "/json/decode", icon: "{}", about: "Decode a JWT, base64 or URL-encoding; Unix time to date", also: ["jwt", "base64", "url decode", "epoch", "timestamp", "unix time"] },
     ],
-    about: (_ctx, path) => (path.startsWith("/json") ? "JSON tools (what's pasted here isn't shared)" : undefined),
     routes(app, ctx) {
       const page = (c: Context<AppEnv>, title: string, body: Parameters<typeof ctx.page>[1]["body"]) => ctx.page(c, { title, body, current: "/json" });
 

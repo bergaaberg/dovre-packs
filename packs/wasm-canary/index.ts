@@ -182,7 +182,7 @@ export function createWasmCanaryPack(): Pack {
   return {
     manifest: {
       api: "2.2",
-      version: "1.3.0",
+      version: "1.3.1",
       id: "wasm-canary",
       name: "WASM canary",
       description: "A line diff written in Rust, run as WebAssembly in your browser and, on a fixed sample, on the server, and DuckDB (36 MB) in your browser: proves a pack can ship and run WebAssembly, big modules too. Nothing typed here is sent anywhere.",
@@ -209,7 +209,6 @@ export function createWasmCanaryPack(): Pack {
       await ctx.store.kv.set(RUN_KEY, run);
     },
     pages: () => [{ title: "WASM canary", href: "/wasm-canary", icon: "±", about: "A line diff in Rust, run as WebAssembly in your browser", also: ["wasm", "webassembly", "rust", "diff"] }],
-    about: (_ctx, path) => (path.startsWith("/wasm-canary") ? "The WASM canary (what's typed here stays in the browser)" : undefined),
     routes(app, ctx) {
       app.get("/wasm-canary", async (c) => {
         const run = await ctx.store.kv.get<ServerRun>(RUN_KEY).catch(() => undefined);

@@ -62,7 +62,7 @@ export function createMarkdownPack(): Pack {
   return {
     manifest: {
       api: "2.0",
-      version: "1.1.4",
+      version: "1.1.5",
       id: "markdown",
       name: "Markdown",
       description: "GitHub-flavoured Markdown with math, mermaid and Graphviz diagrams: write with a live preview, export or print, and read the docs in your checkouts with their links checked.",
@@ -84,7 +84,6 @@ export function createMarkdownPack(): Pack {
     slots: (ctx) => ({
       "pr.file": (f) => (isDoc(f.path) && f.status !== "removed" && ctx.forge()?.file ? html`<a class="btn sm ghost" href="${prDocHref({ repo: f.repo, n: f.number, sha: f.sha, path: f.path })}">Rendered</a>` : ""),
     }),
-    about: (_ctx, path) => (path.startsWith("/markdown/docs/") ? "A Markdown doc in a local checkout" : path.startsWith("/markdown/pr/") ? "A PR's Markdown file, rendered" : path.startsWith("/markdown") ? "Markdown editor (what's pasted here isn't shared)" : undefined),
     routes(app, ctx) {
       const files = () => ({ mermaid: ctx.file("mermaid.js"), katex: ctx.file("katex.js"), graphviz: ctx.file("graphviz.js") });
       const codeDir = () => ctx.codeDir ?? codeDirOf(ctx.env);

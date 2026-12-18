@@ -12,12 +12,12 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import { html } from "hono/html";
-import { type ActKind, type AppEnv, type FindItem, type Html, Notice, type Pack, type PackContext } from "dovre/pack.ts";
+import { type AppEnv, type FindItem, type Html, type Pack, type PackContext } from "dovre/pack.ts";
 import { browseHref, type JiraKept, MINE_JQL, projectsOf, readJira, siteOf, siteOk, viaOf } from "./data.ts";
 import { jiraLookups } from "./lookups.ts";
 import { JiraSetupError, loadViaMcp, MCP_ASK } from "./mcp.ts";
-import { createFiling, type Filed, SCREEN_MS } from "./filing.ts";
-import { draftPrompt, emptyTicket, first, MAX_SUMMARY, nameOf, ticketFields, ticketProjectsOf, ticketValid, validateTicket } from "./tickets.ts";
+import { createFiling, SCREEN_MS } from "./filing.ts";
+import { draftPrompt, emptyTicket, first, ticketFields, ticketProjectsOf, ticketValid, validateTicket } from "./tickets.ts";
 import { doneBody, failedBody, formBody, loadingBody, NEW, newHref, noProjectsBody, pickProjectBody, previewBody, problemBody, projectsPanel, workingBody } from "./tickets.view.ts";
 import { jiraCard, jiraPage, prFacts, prLead } from "./view.ts";
 
@@ -92,51 +92,11 @@ export function createJiraPack(
     for (const p of ticketProjectsOf(ctx.env)) if (!filing.kept(p) && !filing.reading(p)) filing.kick(ctx, p);
   }
 
-  /** Bino's ticket: a card with the project, type, summary and description; Create asks again, then files it as the form does. */
-  const ticketAct = (ctx: PackContext): ActKind => {
-    const projects = ticketProjectsOf(ctx.env);
-    return {
-      kind: "ticket",
-      title: "A ticket in Jira",
-      when: `When the user asks you to file, create or write a Jira ticket (a story, a bug, an improvement). \`project\` is one of ${projects.join(", ")}; \`type\` is the work type by name (Story, Bug, Task, or another the project has); \`summary\` one line; \`description\` plain text, in the user's language. Anything else the project asks for takes Jira's default; the user changes it on Jira's form if it matters.`,
-      fields: [
-        { name: "project", about: `one of ${projects.join(", ")}`, required: true, max: 20 },
-        { name: "type", about: "the work type, by name", max: 60 },
-        { name: "summary", about: "one line", required: true, max: MAX_SUMMARY },
-        { name: "description", about: "plain text", max: 4000, text: true },
-      ],
-      button: "Create ticket",
-      question: "Create this ticket in Jira?",
-      hint: "Other fields take Jira's defaults. For more, open the form.",
-      inputs(act, k) {
-        const v = (name: string) => k?.[name] ?? act[name] ?? "";
-        const project = projects.includes(v("project").toUpperCase()) ? v("project").toUpperCase() : (projects[0] ?? "");
-        if (!projects.length) return Notice({ tone: "warn", children: html`No project to file in: set <code>TICKET_PROJECTS</code> on the Packs page.` });
-        const desc = v("description");
-        return html`<label class="field"><span class="label">Project</span><select name="project" required>${projects.map((p) => html`<option value="${p}"${p === project ? html` selected` : ""}>${p}</option>`)}</select></label>
-<label class="field"><span class="label">Work type</span><input type="text" name="type" value="${v("type")}" maxlength="60"><span class="hint">By name; empty or unknown: the project's first. <a href="${newHref(project)}">Open the form</a></span></label>
-<label class="field"><span class="label">Summary</span><input type="text" name="summary" value="${v("summary")}" maxlength="${MAX_SUMMARY}" required></label>
-<label class="field"><span class="label">Description</span><textarea name="description" rows="${Math.min(12, Math.max(4, desc.split("\n").length + 1))}" maxlength="4000">\n${desc}</textarea></label>`;
-      },
-      async run(form) {
-        const got = await filing.fromForm(ctx, { project: form.project ?? "", type_name: form.type ?? "" });
-        if ("problem" in got) return { ok: false, error: got.problem };
-        const line = got.fields.find((f) => f.kind === "line");
-        const para = got.fields.find((f) => f.kind === "paragraph");
-        const values: Record<string, string> = { [line ? nameOf(line) : "j_summary"]: form.summary ?? "", ...(para ? { [nameOf(para)]: form.description ?? "" } : {}) };
-        const filled = await filing.fromForm(ctx, { project: got.project, type: got.type.id, ...values });
-        if ("problem" in filled) return { ok: false, error: filled.problem };
-        const r: Filed = await filing.file(ctx, filled);
-        return r.ok ? { ok: true, done: `Created ${r.key}${r.warning ? ` (${r.warning})` : ""}`, href: r.url } : { ok: false, error: r.problem };
-      },
-    };
-  };
-
   return {
     kept: () => kept,
     manifest: {
       api: "2.5",
-      version: "1.3.2",
+      version: "1.4.0",
       id: "jira",
       name: "Jira",
       description: "Jira issues assigned to me, what moved in my projects, ticket keys as links, and filing tickets.",
@@ -299,7 +259,6 @@ export function createJiraPack(
     },
     /** An issue in full and a summary search, through REST (a job through the MCP takes longer than a lookup may). */
     lookups: (ctx) => jiraLookups(ctx.env, opts.fetchFn ?? fetch),
-    acts: (ctx) => (ticketProjectsOf(ctx.env).length && !ctx.hosted ? [ticketAct(ctx)] : []),
     slots: (ctx) => ({
       "work.new": () => projectsPanel(ticketProjectsOf(ctx.env)),
       "pr.lead": (pr) => prLead(ticketOf(ctx.env, pr)),

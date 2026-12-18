@@ -16,7 +16,6 @@ export { duckdbPack, createDuckDbPack } from "./packs/duckdb/index.ts";
 export { jsonPack, createJsonPack } from "./packs/json/index.ts";
 export { httpPack, createHttpPack } from "./packs/http/index.ts";
 export { otelSinkPack, createOtelSinkPack } from "./packs/otel-sink/index.ts";
-export { avatarPack, createAvatarPack } from "./packs/avatar/index.ts";
 export { topoPack, createTopoPack } from "./packs/topo/index.ts";
 export { wasmCanaryPack, createWasmCanaryPack } from "./packs/wasm-canary/index.ts";
 export { codeReviewPack, createCodeReviewPack } from "./packs/code-review/index.ts";

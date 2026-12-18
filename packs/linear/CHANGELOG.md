@@ -1,5 +1,9 @@
 # linear
 
+## 1.4.0 — 2026-12-18
+
+- Drops the Bino create and comment cards (Bino is gone from Dovre, pack API 2.14). Lookups and agent tools are unchanged.
+
 ## 1.3.2 — 2026-11-14
 
 - First run suggests it to whoever keeps tasks in Linear. Nothing changes in what it does.

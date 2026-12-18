@@ -1,5 +1,9 @@
 # json
 
+## 1.0.4 — 2026-12-18
+
+- Drops the page description Bino read (`about`, retired in pack API 2.14).
+
 ## 1.0.3 — 2026-11-10
 
 - Moved to Pack API 2.0 (dovre#484): needs Dovre with pack contract 2. Nothing changes in what it does.
