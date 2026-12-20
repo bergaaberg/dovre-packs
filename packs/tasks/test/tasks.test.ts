@@ -1033,4 +1033,17 @@ test("Flow (0.8.0): every task by stage with its agent and PR, rows open beside 
   assert.match(await (await app.get("/tasks/flow?stage=<x>")).text(), /id="flow-2"/);
   // The nav: Flow first in its place.
   assert.equal(pack.nav!(ctx)[0]!.href, "/tasks/flow");
+
+  // Phone layout classes and rules (0.8.2).
+  assert.match(rowOf(1), /class="tasks-flow-stage"/);
+  assert.match(rowOf(1), /class="tasks-flow-agent"/);
+  assert.match(rowOf(1), /class="tasks-flow-pr"/);
+  assert.match(rowOf(1), /class="tasks-flow-act is-empty"/);
+  assert.match(rowOf(4), /class="tasks-flow-agent is-empty"/);
+  assert.match(rowOf(4), /class="tasks-flow-pr is-empty"/);
+  assert.match(rowOf(4), /class="tasks-flow-repo is-empty"/);
+  const { flowStyles } = await import("../flow.ts");
+  assert.match(flowStyles, /@media \(max-width: 720px\) \{/);
+  assert.match(flowStyles, /\.tasks-flow-t thead \{ display: none; \}/);
+  assert.match(flowStyles, /\.tasks-flow-t td\.is-empty \{ display: none; \}/);
 });

@@ -1,5 +1,9 @@
 # tasks
 
+## 0.8.2 — 2026-12-20
+
+- Dedicated phone card layout for **Flow** (`@media (max-width: 720px)`): rows stack as rounded cards with full-width titles, unclipped stage pills, hidden empty dash metadata cells, and neat action alignment.
+
 ## 0.8.1 — 2026-12-18
 
 - Start agent, on Flow's rows and on a task, is offered in Ctrl K under "On this page" (`Start agent: T-41 …`, core's `data-cmd`, pack API 2.15; an older core ignores it). Choosing it presses the button, so a kind set to ask twice still asks.
