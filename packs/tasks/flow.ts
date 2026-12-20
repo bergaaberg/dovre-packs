@@ -58,15 +58,17 @@ function prCell(r: FlowRow): Child {
 
 function row(r: FlowRow, canStart: boolean): Html {
   const t = r.task;
+  const repo = t.repo || r.run?.repo;
+  const act = startCell(r, canStart);
   return html`<tr id="flow-${t.id}" class="${`tasks-flow-r is-${r.stage}`}">
 <td class="tasks-flow-id">${label(t.id, t.kind)}</td>
 <td class="tasks-flow-title"><a class="name" href="${href(t)}">${t.title}</a>${t.area ? html` <span class="t3">#${t.area}</span>` : ""}</td>
-<td>${Pill({ tone: STAGE_TONE[r.stage], children: STAGE_LABEL[r.stage] })}</td>
-<td>${agentCell(r)}</td>
-<td>${prCell(r)}</td>
-<td class="tasks-flow-repo">${t.repo || r.run?.repo || html`<span class="t3">–</span>`}</td>
+<td class="tasks-flow-stage">${Pill({ tone: STAGE_TONE[r.stage], children: STAGE_LABEL[r.stage] })}</td>
+<td class="${`tasks-flow-agent${r.run ? "" : " is-empty"}`}">${agentCell(r)}</td>
+<td class="${`tasks-flow-pr${r.run?.pr ? "" : " is-empty"}`}">${prCell(r)}</td>
+<td class="${`tasks-flow-repo${repo ? "" : " is-empty"}`}">${repo || html`<span class="t3">–</span>`}</td>
 <td class="tasks-flow-age">${Ago(t.statusAt || t.updatedAt)}</td>
-<td class="tasks-flow-act">${startCell(r, canStart)}</td>
+<td class="${`tasks-flow-act${act ? "" : " is-empty"}`}">${act}</td>
 </tr>`;
 }
 
@@ -109,4 +111,25 @@ export const flowStyles = `
 .tasks-flow-r.is-done td { color: var(--ink-3); }
 .tasks-flow-act { text-align: right; }
 .tasks-flow-start { display: inline; margin: 0; }
+@media (max-width: 720px) {
+  .tasks-flow-chips { margin: -4px 0 10px; }
+  .tasks-flow { overflow-x: visible; border: 0; background: transparent; border-radius: 0; }
+  .tasks-flow-t, .tasks-flow-t tbody { display: block; width: 100%; }
+  .tasks-flow-t thead { display: none; }
+  .tasks-flow-t tr.tasks-flow-r { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 12px 14px; margin: 0 0 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+  .tasks-flow-t tr.tasks-flow-r:last-child { margin-bottom: 0; }
+  .tasks-flow-t tr.tasks-flow-r:hover td { background: transparent; }
+  .tasks-flow-t tr.tasks-flow-r.peeked { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .tasks-flow-t tr.tasks-flow-r.peeked td, .tasks-flow-t tr.tasks-flow-r.peeked td:first-child { background: transparent; box-shadow: none; }
+  .tasks-flow-t td { display: inline-flex; align-items: center; padding: 0; border: 0; white-space: normal; }
+  .tasks-flow-t td.is-empty { display: none; }
+  .tasks-flow-t td.tasks-flow-id { order: 1; }
+  .tasks-flow-t td.tasks-flow-stage { order: 2; }
+  .tasks-flow-t td.tasks-flow-age { order: 3; margin-left: auto; }
+  .tasks-flow-t td.tasks-flow-title { order: 4; display: block; flex: 1 0 100%; min-width: 0; font-size: var(--fs-m); line-height: 1.35; margin: 2px 0; }
+  .tasks-flow-t td.tasks-flow-agent { order: 5; font-size: var(--fs-xs); color: var(--ink-2); }
+  .tasks-flow-t td.tasks-flow-pr { order: 6; font-size: var(--fs-xs); }
+  .tasks-flow-t td.tasks-flow-repo { order: 7; font-size: var(--fs-xs); }
+  .tasks-flow-t td.tasks-flow-act { order: 8; margin-left: auto; text-align: right; }
+}
 `;
