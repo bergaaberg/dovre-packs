@@ -1,5 +1,9 @@
 # jira
 
+## 1.5.0 — 2026-12-29
+
+- Runs on Dovre 2.0 too, with `JIRA_VIA=mcp`: `createJiraPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Dovre signs in to Atlassian's MCP server itself (`client.ts`), with no Claude Code, model or cost, and calls only three reads and the one create. Same settings. Filing a ticket asks twice. Local only. Not there yet: a token (`JIRA_EMAIL`, `JIRA_TOKEN`) and ticket links in PRs and commits. The 1.x pack is unchanged.
+
 ## 1.4.0 — 2026-12-18
 
 - Drops Bino's ticket card (Bino is gone from Dovre, pack API 2.14). New work's ticket form files tickets as before.
