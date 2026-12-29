@@ -1,5 +1,10 @@
 # http
 
+## 1.4.0 — 2026-12-29
+
+- On Dovre 2.0, an API's own description can be read from test or this machine: `descriptions` has the address by checkout. It wins over the file in the checkout, and is asked for once an hour and on Look again. One that can't be read says so, and keeps the one from before, or the file when there never was one.
+- A checkout with many OpenAPI files has up to 30 read, not 5, and says so when there are more.
+
 ## 1.3.0 — 2026-12-29
 
 - Runs on Dovre 2.0 too, as a new client and not a port: `createHttpPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Find a request over every OpenAPI file in the checkouts, or paste a URL or a curl; fill in what's missing in the path; send it to this machine or to test. Where an API answers on this machine comes from its `launchSettings.json`, and where test is from the instance (`test`, `testOrigins`); nothing else gets a request. What's sent and answered is on that page only. Not there yet: signing in for you, comparing, following, keeping and chains. Local only. The 1.x pack is unchanged.

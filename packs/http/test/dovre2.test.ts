@@ -11,7 +11,7 @@ import { recentActions, startPacks } from "dovre/canary/sdk-testing.ts";
 import { HOSTILE as H } from "dovre/pack-testing.ts";
 import { createHttpPack2, isPasted, type Opened, type Outcome } from "../dovre2.ts";
 import { addressesOf, findApis, prefixOf, search } from "../found.ts";
-import { createSend, loopback, MAX_ANSWER, pretty, type Request } from "../wire.ts";
+import { createSend, loopback, MAX_ANSWER, pretty, type Request, type Send } from "../wire.ts";
 
 const SECRET = "tok-very-private";
 const SPEC = {
@@ -67,7 +67,7 @@ function folder(t: TestContext, files: Record<string, string>) {
 }
 const settings = (origin: string) => JSON.stringify({ profiles: { api: { applicationUrl: origin, environmentVariables: { Db: `Password=${SECRET}` } } } });
 
-async function start(t: TestContext, o: { spec?: unknown; local?: string } = {}) {
+async function start(t: TestContext, o: { spec?: unknown; local?: string; descriptions?: Record<string, string>; onTest?: (r: Request) => Awaited<ReturnType<Send>>; now?: () => number } = {}) {
   const { got, origin } = await api(t);
   const dir = folder(t, {
     "orders-api/.git/HEAD": "", "orders-api/src/openapi.json": `\ufeff${JSON.stringify(o.spec ?? SPEC)}`, "orders-api/src/Api/Properties/launchSettings.json": settings(o.local ?? origin),
@@ -78,14 +78,15 @@ async function start(t: TestContext, o: { spec?: unknown; local?: string } = {})
   const real = createSend({ timeoutMs: 400 });
   const toTest: Request[] = [];
   const pack = createHttpPack2({
-    dir, test: { "Orders-API": "https://orders.test.example.com" }, testOrigins: ["https://other.test.example.com"],
+    dir, test: { "Orders-API": "https://orders.test.example.com" }, testOrigins: ["https://other.test.example.com"], descriptions: o.descriptions,
     send: async (r, how) => {
       if (loopback(r.url.hostname)) return real(r, how);
       toTest.push(r);
+      if (o.onTest) return o.onTest(r);
       return { status: 200, reason: "OK", ms: 1, size: 2, cut: false, type: "application/json", headers: [], text: "{}", binary: false };
     },
   });
-  const app = await startPacks([pack]);
+  const app = await startPacks([pack], { now: o.now });
   const call = async <T>(name: string, input: unknown) => {
     const r = await app.call("http", name, input);
     return { said: r!.values.at(-1) as T, error: r!.error };
@@ -110,6 +111,76 @@ test("the checkouts' APIs are found, a worktree isn't one, and a settings file g
   assert.match(JSON.stringify(home), /broken-api/);
   assert.ok(![...d.host.current().values()].some((v) => JSON.stringify(v).includes(SECRET)));
   await assert.rejects(findApis(join(d.dir, "nope"), {}), "a folder that's gone is a failure, not no APIs");
+});
+
+const answer = (text: string, more: object = {}) => ({ status: 200, reason: "OK", ms: 1, size: text.length, cut: false, type: "application/json", headers: [], text, binary: false, ...more });
+const DEPLOYED = JSON.stringify({ openapi: "3.1.0", servers: [{ url: "/v3" }], paths: { "/deployed/{id}": { get: { summary: "Only on test" } } } });
+const AT = "https://orders.test.example.com/openapi/v1.json";
+
+test("a description on test wins over the checkout's file, and one that fails says so and keeps what it had", async (t) => {
+  let say: Awaited<ReturnType<Send>> = answer(`<title>${SECRET}</title>`);
+  const d = await start(t, { descriptions: { "orders-API": AT }, onTest: () => say });
+  const find = async (q: string) => (await d.call<ReturnType<typeof search>>("find", q)).said.hits.map((h) => h.id);
+  const orders = () => JSON.stringify([...d.host.current().values()].find((v) => v.title === "orders-api"));
+  const again = async () => {
+    const asked = d.toTest.length;
+    const a = d.host.current().get("packs http")!.actions!.find((x) => x.id === "read")!;
+    await d.act({ command: "packs http", actionId: a.id, op: a.op, version: a.version });
+    assert.equal(d.toTest.length, asked + 1);
+  };
+
+  assert.deepEqual(d.toTest.map((r) => [r.method, r.url.href]), [["GET", AT]]);
+  assert.deepEqual(await find("refund"), [REFUND], "never read, so the file stands in");
+  assert.match(orders(), /isn't an OpenAPI description.*file in the checkout/);
+  assert.ok(!orders().includes(SECRET), "what it answered isn't said back");
+
+  say = answer(`\ufeff${DEPLOYED}`);
+  await again();
+  assert.deepEqual([await find("refund"), await find("deployed")], [[], ["GET /deployed/{id} orders-api"]]);
+  assert.doesNotMatch(orders(), /Not up to date/);
+  assert.deepEqual((await d.open({ id: "GET /deployed/{id} orders-api" })).at, { local: `${d.origin}/v3`, test: "https://orders.test.example.com/v3" });
+
+  for (const [bad, why] of [[answer("", { status: 503 }), /answered 503/], [answer(DEPLOYED, { cut: true }), /too big/], [{ failed: "Nothing answers there.", down: true }, /Nothing answers/]] as const) {
+    say = bad;
+    await again();
+    assert.match(orders(), why);
+    assert.match(orders(), /one from before/);
+    assert.deepEqual(await find("deployed"), ["GET /deployed/{id} orders-api"]);
+  }
+});
+
+test("a description is asked for once an hour, and one that failed the next time round", async (t) => {
+  const clock = { now: Date.UTC(2026, 11, 29, 8) };
+  let say: Awaited<ReturnType<Send>> = answer(DEPLOYED);
+  const d = await start(t, { descriptions: { "orders-api": AT }, onTest: () => say, now: () => clock.now });
+  const later = async (minutes: number) => {
+    clock.now += minutes * 60_000;
+    await d.host.refresh();
+    return d.toTest.length;
+  };
+  assert.deepEqual([await later(11), await later(11)], [1, 1]);
+  say = answer("", { status: 500 });
+  assert.deepEqual([await later(40), await later(11)], [2, 3]);
+});
+
+test("a description is only asked for on test or this machine, and an API needs no checkout for it", async (t) => {
+  const { origin } = await api(t);
+  const d = await start(t, { descriptions: { evil: "https://api.example.com/openapi.json", bad: "nonsense", here: `${origin}/v2/orders/9`, "far-api": "https://other.test.example.com/o.json" }, onTest: () => answer(DEPLOYED) });
+  assert.deepEqual(d.toTest.map((r) => r.url.href), ["https://other.test.example.com/o.json"]);
+  const page = JSON.stringify([...d.host.current().values()]);
+  assert.match(page, /isn't known to be test/);
+  assert.match(page, /isn't a whole one/);
+  assert.match(page, /answered isn't an OpenAPI description/);
+  assert.deepEqual((await d.open({ id: "GET /deployed/{id} far-api" })).at, { test: "https://other.test.example.com/v3" });
+});
+
+test("a checkout with many descriptions has them all, and says when some are left out", async (t) => {
+  const spec = (n: number) => JSON.stringify({ openapi: "3.0.0", paths: { [`/p${n}?a={a}`]: { get: {} } } });
+  const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`x/p${i}/openapi-p${i}.json`, spec(i)]));
+  assert.equal((await findApis(folder(t, { "x/.git/HEAD": "", ...many(12) }), {})).flatMap((a) => a.ops).length, 12);
+  const over = await findApis(folder(t, { "x/.git/HEAD": "", ...many(32) }), {});
+  assert.equal(over.flatMap((a) => a.ops).length, 30);
+  assert.match(over.find((a) => a.problem)!.problem!, /Left out: 2\./);
 });
 
 test("addresses: this machine's only, https first, and a description's own path before the rest", () => {
@@ -171,7 +242,7 @@ test("nothing half filled in is sent, and nothing goes past what the description
   const at = { orderId: "9" };
   for (const [input, why] of [
     [{ id: ONE }, /Fill in orderId/], [{ id: ONE, path: { orderId: " " } }, /Fill in orderId/], [{ id: ONE, path: { orderId: ".." } }, /can't be \.\./],
-    [{ id: "GET /orders orders-api" }, /Fill in limit/], [{ id: "GET /nope orders-api" }, /isn't in the checkouts/],
+    [{ id: "GET /orders orders-api" }, /Fill in limit/], [{ id: "GET /nope orders-api" }, /isn't in any description/],
     [{ id: ONE, path: at, headers: "Host: evil.example" }, /set by the connection/], [{ id: ONE, path: at, headers: "nonsense" }, /one to a line/],
     [{ id: ONE, path: at, headers: "X-A: \u2603" }, /can't be sent/], [null, /isn't a request/], [{ id: REFUND, path: at }, /POST isn't sent this way/],
   ] as const) assert.match((await d.get(input as object)).no, why);
