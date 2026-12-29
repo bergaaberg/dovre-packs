@@ -1,0 +1,268 @@
+/** The HTTP client on Dovre 2.0's contract, in its real app, against a made-up API on this machine: found, filled in, sent there or to test and nowhere else, and never logged. */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { gzipSync } from "node:zlib";
+import { recentActions, startPacks } from "dovre/canary/sdk-testing.ts";
+import { HOSTILE as H } from "dovre/pack-testing.ts";
+import { createHttpPack2, isPasted, type Opened, type Outcome } from "../dovre2.ts";
+import { addressesOf, findApis, prefixOf, search } from "../found.ts";
+import { createSend, loopback, MAX_ANSWER, pretty, type Request } from "../wire.ts";
+
+const SECRET = "tok-very-private";
+const SPEC = {
+  openapi: "3.1.0", info: { title: "Orders" }, servers: [{ url: "http://localhost/v2" }],
+  components: { securitySchemes: { key: { type: "http", scheme: "bearer" } } },
+  paths: {
+    "/orders": { get: { summary: "List orders", parameters: [{ name: "status", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", required: true, schema: { type: "integer" } }] } },
+    "/orders/{orderId}": {
+      get: { summary: "One order", security: [{ key: [] }], parameters: [{ name: "orderId", in: "path", required: true, schema: { type: "integer" } }, { name: "X-Trace", in: "header" }] },
+      delete: { summary: "Cancel an order", parameters: [{ name: "orderId", in: "path", required: true }] },
+    },
+    "/orders/{orderId}/refund": { post: { summary: "Refund an order", parameters: [{ name: "orderId", in: "path", required: true }], requestBody: { content: { "application/json": { example: { reason: "damaged", amount: 1249 } } } } } },
+    "/login": { post: { requestBody: { content: { "application/x-www-form-urlencoded": { schema: { type: "object", properties: { user: {}, pass: {} } } } } } } },
+    "/photo": { post: { requestBody: { content: { "multipart/form-data": {} } } } },
+  },
+};
+
+/** An API on this machine that says what it got. */
+async function api(t: TestContext) {
+  const got: { line: string; headers: http.IncomingHttpHeaders; body: string }[] = [];
+  const answers: Record<string, (res: http.ServerResponse) => void> = {
+    "/v2/orders/9": (res) => res.writeHead(200, { "content-type": "application/json" }).end('{"id":12345678901234567890,"name":"</script><b>x","none":[],"lines":[{"sku":"A"}]}'),
+    "/v2/orders/404": (res) => res.writeHead(404, { "content-type": "application/problem+json" }).end('{"title":"No such order"}'),
+    "/v2/orders/302": (res) => res.writeHead(302, { location: "https://elsewhere.example/" }).end(),
+    "/zip": (res) => res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" }).end(gzipSync("unpacked")),
+    "/big": (res) => res.writeHead(200, { "content-type": "text/plain" }).end("x".repeat(MAX_ANSWER + 5000)),
+    "/bytes": (res) => res.writeHead(200, { "content-type": "image/png" }).end(Buffer.from([1, 0, 2])),
+    "/slow": () => {},
+    "/broken": (res) => res.destroy(),
+  };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d)).on("end", () => {
+      got.push({ line: `${req.method} ${req.url}`, headers: req.headers, body });
+      const say = answers[req.url!.split("?")[0]!];
+      if (say) say(res);
+      else res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { got, origin: `http://localhost:${(server.address() as AddressInfo).port}` };
+}
+
+function folder(t: TestContext, files: Record<string, string>) {
+  const dir = mkdtempSync(join(tmpdir(), "dovre-http-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  return dir;
+}
+const settings = (origin: string) => JSON.stringify({ profiles: { api: { applicationUrl: origin, environmentVariables: { Db: `Password=${SECRET}` } } } });
+
+async function start(t: TestContext, o: { spec?: unknown; local?: string } = {}) {
+  const { got, origin } = await api(t);
+  const dir = folder(t, {
+    "orders-api/.git/HEAD": "", "orders-api/src/openapi.json": `\ufeff${JSON.stringify(o.spec ?? SPEC)}`, "orders-api/src/Api/Properties/launchSettings.json": settings(o.local ?? origin),
+    "billing-api/.git/HEAD": "", "billing-api/Properties/launchSettings.json": settings("https://localhost:7001"),
+    "orders-worktree/.git": "gitdir: elsewhere", "orders-worktree/openapi.json": JSON.stringify(SPEC),
+    "broken-api/.git/HEAD": "", "broken-api/openapi.json": "{}",
+  });
+  const real = createSend({ timeoutMs: 400 });
+  const toTest: Request[] = [];
+  const pack = createHttpPack2({
+    dir, test: { "Orders-API": "https://orders.test.example.com" }, testOrigins: ["https://other.test.example.com"],
+    send: async (r, how) => {
+      if (loopback(r.url.hostname)) return real(r, how);
+      toTest.push(r);
+      return { status: 200, reason: "OK", ms: 1, size: 2, cut: false, type: "application/json", headers: [], text: "{}", binary: false };
+    },
+  });
+  const app = await startPacks([pack]);
+  const call = async <T>(name: string, input: unknown) => {
+    const r = await app.call("http", name, input);
+    return { said: r!.values.at(-1) as T, error: r!.error };
+  };
+  const open = async (input: unknown) => (await call<Opened & { no?: string }>("open", input)).said;
+  const get = async (input: object) => (await call<Outcome>("get", input)).said as Record<string, any>;
+  const send = (input: object) => call<Record<string, any>>("send", input);
+  return { ...app, get2: app.get, got, origin, dir, toTest, call, open, get, sendIt: send };
+}
+const ONE = "GET /orders/{orderId} orders-api";
+const REFUND = "POST /orders/{orderId}/refund orders-api";
+
+test("the checkouts' APIs are found, a worktree isn't one, and a settings file gives its address only", async (t) => {
+  const d = await start(t);
+  const found = await findApis(d.dir, {});
+  assert.deepEqual(found.map((a) => [a.name, a.ops.length, a.local, Boolean(a.problem)]), [
+    ["billing-api", 0, "https://localhost:7001", false], ["broken-api", 0, undefined, true], ["orders-api", 6, `${d.origin}/v2`, false],
+  ]);
+  assert.ok(!JSON.stringify(found).includes(SECRET));
+  const home = d.host.current().get("packs http")!;
+  assert.equal(home.summary, "6 requests in 1 API");
+  assert.match(JSON.stringify(home), /broken-api/);
+  assert.ok(![...d.host.current().values()].some((v) => JSON.stringify(v).includes(SECRET)));
+  await assert.rejects(findApis(join(d.dir, "nope"), {}), "a folder that's gone is a failure, not no APIs");
+});
+
+test("addresses: this machine's only, https first, and a description's own path before the rest", () => {
+  assert.deepEqual(addressesOf(`{"applicationUrl": "http://+:5000;https://localhost:5001;https://api.example.com;ftp://localhost", "x":{"applicationUrl":"http://127.0.0.1:80/a"}}`), ["https://localhost:5001", "http://localhost:5000", "http://127.0.0.1"]);
+  assert.deepEqual(["https://x.example/v2/", "/v3", "http://localhost", "", "https://{env}.example/a"].map(prefixOf), ["/v2", "/v3", "", "", ""]);
+  assert.deepEqual(["localhost", "127.0.0.1", "127.9.9.9", "[::1]"].map(loopback), [true, true, true, true]);
+  assert.deepEqual(["localhost.example.com", "127.0.0.1.example.com", "10.0.0.1", "[::2]", "0.0.0.0", ""].map(loopback), [false, false, false, false, false, false]);
+});
+
+test("find takes words in any order, and has the ones in a path first", async (t) => {
+  const d = await start(t);
+  const find = async (q: unknown) => (await d.call<ReturnType<typeof search>>("find", q)).said;
+  assert.deepEqual((await find("refund order")).hits.map((h) => h.path), ["/orders/{orderId}/refund"]);
+  assert.deepEqual((await find("orders")).hits.map((h) => `${h.method} ${h.path}`).slice(0, 2), ["GET /orders", "DELETE /orders/{orderId}"]);
+  assert.deepEqual((await find("cancel")).hits.map((h) => h.method), ["DELETE"]);
+  for (const q of ["", "  ", "nothing here", null, { a: 1 }, "x".repeat(2000)]) assert.deepEqual(await find(q), { hits: [], more: 0 });
+  assert.equal(search(await findApis(d.dir, {}), "orders", 2).more, 2 + 1 + 1);
+});
+
+test("a request comes with its gaps, what it can be asked, and a body to start from", async (t) => {
+  const d = await start(t);
+  const one = await d.open({ id: ONE });
+  assert.deepEqual([one.method, one.path, one.at], ["GET", "/orders/{orderId}", { local: `${d.origin}/v2`, test: "https://orders.test.example.com/v2" }]);
+  assert.deepEqual(one.gaps.map((g) => g.name), ["orderId"]);
+  assert.equal(one.headers, "X-Trace: ");
+  assert.match(one.notes.join(), /asks for a sign-in/);
+  assert.equal(one.body, undefined);
+  assert.deepEqual((await d.open({ id: "GET /orders orders-api" })).query.map((q) => [q.name, q.required]), [["status", false], ["limit", true]]);
+  assert.deepEqual(JSON.parse((await d.open({ id: REFUND })).body!.text), { reason: "damaged", amount: 1249 });
+  assert.deepEqual((await d.open({ id: "POST /login orders-api" })).body, { text: "user=\npass=", kind: "form" });
+  assert.match((await d.open({ id: "POST /photo orders-api" })).notes.join(), /can't be sent from here yet/);
+  for (const input of [null, {}, { id: "GET /nope orders-api" }, { id: 1 }, "x"]) assert.ok((await d.open(input)).no);
+});
+
+test("what's typed goes where it belongs, encoded, and long numbers come back as they were", async (t) => {
+  const d = await start(t);
+  const nine = await d.get({ id: ONE, where: "local", path: { orderId: " 9 " }, headers: `Authorization: Bearer ${SECRET}\nX-Trace: ` });
+  assert.equal(nine.answer.status, 200);
+  assert.equal(nine.answer.text, '{\n  "id": 12345678901234567890,\n  "name": "</script><b>x",\n  "none": [],\n  "lines": [\n    {\n      "sku": "A"\n    }\n  ]\n}');
+  assert.equal(d.got[0]!.headers.authorization, `Bearer ${SECRET}`);
+  assert.ok(!("x-trace" in d.got[0]!.headers), "a header left empty isn't sent");
+
+  await d.get({ id: ONE, path: { orderId: "a/../b?c#d" } });
+  await d.get({ id: "GET /orders orders-api", query: { status: "a&b=c", limit: "2", other: "no" } });
+  const refund = await d.sendIt({ id: REFUND, path: { orderId: "9" }, body: '{"amount": 1}' });
+  await d.sendIt({ id: "POST /login orders-api", body: "user=a b\npass=x&y=z" });
+  assert.deepEqual(d.got.slice(1).map((g) => g.line), ["GET /v2/orders/a%2F..%2Fb%3Fc%23d", "GET /v2/orders?status=a%26b%3Dc&limit=2", "POST /v2/orders/9/refund", "POST /v2/login"]);
+  assert.equal(refund.error, undefined);
+  assert.deepEqual([d.got[3]!.body, d.got[3]!.headers["content-type"]], ['{"amount": 1}', "application/json"]);
+  assert.equal(d.got[4]!.body, "user=a%20b&pass=x%26y%3Dz");
+
+  assert.equal((await d.get({ id: ONE, path: { orderId: "404" } })).answer.status, 404);
+  const moved = (await d.get({ id: ONE, path: { orderId: "302" } })).answer;
+  assert.equal(moved.status, 302, "shown, and not followed");
+});
+
+test("nothing half filled in is sent, and nothing goes past what the description has", async (t) => {
+  const d = await start(t);
+  const at = { orderId: "9" };
+  for (const [input, why] of [
+    [{ id: ONE }, /Fill in orderId/], [{ id: ONE, path: { orderId: " " } }, /Fill in orderId/], [{ id: ONE, path: { orderId: ".." } }, /can't be \.\./],
+    [{ id: "GET /orders orders-api" }, /Fill in limit/], [{ id: "GET /nope orders-api" }, /isn't in the checkouts/],
+    [{ id: ONE, path: at, headers: "Host: evil.example" }, /set by the connection/], [{ id: ONE, path: at, headers: "nonsense" }, /one to a line/],
+    [{ id: ONE, path: at, headers: "X-A: \u2603" }, /can't be sent/], [null, /isn't a request/], [{ id: REFUND, path: at }, /POST isn't sent this way/],
+  ] as const) assert.match((await d.get(input as object)).no, why);
+  const bad = await d.sendIt({ id: REFUND, path: at, body: "{nope" });
+  assert.match(bad.said.no, /isn't valid JSON/);
+  assert.ok(bad.error, "refused, so Dovre's list of writes doesn't say it went well");
+  assert.match((await d.sendIt({ id: ONE, path: at })).said.no, /GET isn't sent this way/);
+  assert.deepEqual(d.got, []);
+});
+
+test("only this machine and known test addresses get a request, pasted ones too", async (t) => {
+  const d = await start(t);
+  const evil = ["https://api.example.com/", "https://orders.test.example.com.evil.example/", "http://orders.test.example.com/", "https://orders.test.example.com:8443/", "http://10.0.0.1/", "http://localhost.evil.example/", "http://169.254.169.254/", "https://me:pw@orders.test.example.com/", "ftp://localhost/", "file:///etc/passwd"];
+  for (const url of evil) {
+    const no = (await d.get({ method: "GET", url, headers: "" })).no;
+    assert.ok(no, url);
+    assert.ok(!no.includes("pw"), "a password in it isn't said back");
+    assert.ok((await d.open({ text: `curl '${url}'` })).no, url);
+  }
+  assert.deepEqual([d.got, d.toTest], [[], []]);
+
+  await d.get({ id: ONE, where: "test", path: { orderId: "9" } });
+  await d.get({ method: "GET", url: "https://other.test.example.com/a", headers: "" });
+  assert.deepEqual(d.toTest.map((r) => r.url.href), ["https://orders.test.example.com/v2/orders/9", "https://other.test.example.com/a"]);
+  assert.deepEqual(d.got, []);
+});
+
+test("a pasted curl or URL opens as it is", async (t) => {
+  const d = await start(t);
+  assert.deepEqual(["curl x", " https://a", "orders", "curling"].map(isPasted), [true, true, false, false]);
+  const curl = await d.open({ text: `curl -X PUT '${d.origin}/a?b=1' \\\n  -H 'X-Key: k' -H 'Accept-Encoding: br' --json '{"a":1}'` });
+  assert.deepEqual([curl.method, curl.path, curl.body!.text, curl.body!.kind], ["PUT", `${d.origin}/a?b=1`, '{\n  "a": 1\n}', "json"]);
+  assert.doesNotMatch(curl.headers, /encoding/i);
+  const r = await d.sendIt({ method: curl.method, url: curl.path, headers: curl.headers, body: curl.body!.text });
+  assert.equal(r.said.answer.status, 200);
+  assert.deepEqual([d.got[0]!.line, d.got[0]!.headers["x-key"]], ["PUT /a?b=1", "k"]);
+  assert.equal((await d.open({ text: `${d.origin}/it's?x='y'` })).path, `${d.origin}/it%27s?x=%27y%27`);
+  assert.ok((await d.open({ text: "curl 'unclosed" })).no);
+});
+
+test("no answer says whether it may have gone through", async (t) => {
+  const d = await start(t);
+  const url = (path: string) => ({ url: d.origin + path, headers: "" });
+  assert.deepEqual(await d.get({ method: "GET", ...url("/slow") }), { failed: "No answer in 0 seconds.", down: false, mayHave: false });
+  const slow = await d.sendIt({ method: "POST", ...url("/slow") });
+  assert.deepEqual([slow.said.mayHave, Boolean(slow.error)], [true, true]);
+  assert.equal((await d.sendIt({ method: "POST", ...url("/broken") })).said.mayHave, true);
+  const down = (await d.sendIt({ method: "POST", url: "http://localhost:1/", headers: "" })).said;
+  assert.deepEqual(down, { failed: "Nothing answers there.", down: true, mayHave: false });
+
+  const answer = async (path: string) => (await d.get({ method: "GET", ...url(path) })).answer;
+  assert.equal((await answer("/zip")).text, "unpacked");
+  assert.deepEqual(((a) => [a.cut, a.size, a.text.length])(await answer("/big")), [true, MAX_ANSWER, MAX_ANSWER]);
+  assert.deepEqual(((a) => [a.binary, a.text])(await answer("/bytes")), [true, ""]);
+});
+
+test("a page that's left stops its request", async (t) => {
+  const { origin, got } = await api(t);
+  const stop = new AbortController();
+  const waiting = createSend()({ method: "GET", url: new URL(`${origin}/slow`), headers: [] }, { signal: stop.signal, now: Date.now });
+  while (!got.length) await new Promise((r) => setTimeout(r, 5));
+  stop.abort();
+  assert.deepEqual(await waiting, { failed: "It was stopped.", down: false });
+});
+
+test("Dovre lists that a write ran and how it went, and nothing keeps what was in it", async (t) => {
+  const d = await start(t);
+  const headers = `Authorization: Bearer ${SECRET}`;
+  await d.get({ id: ONE, path: { orderId: SECRET }, headers });
+  await d.sendIt({ id: REFUND, path: { orderId: SECRET }, headers, body: `{"a":"${SECRET}"}` });
+  await d.sendIt({ method: "POST", url: `http://localhost:1/${SECRET}`, headers, body: SECRET });
+  const listed = await recentActions(d.db, 10) as { kind: string; ok: unknown }[];
+  assert.deepEqual(listed.map((a) => [a.kind, Boolean(a.ok)]).reverse(), [["http.send", true], ["http.send", false]]);
+  const kept = JSON.stringify([listed, d.lines, [...d.host.current().values()]]);
+  assert.ok(!kept.includes(SECRET));
+});
+
+test("hostile text in a description stays text", async (t) => {
+  const path = `/a/{${H.replace(/[{}/\s]/g, "")}}`;
+  const d = await start(t, { spec: { openapi: "3.0.0", info: { title: H }, paths: { [path]: { get: { summary: H, tags: [H], parameters: [{ name: H, in: "query", description: H }] } }, "/ok": { get: { summary: H } } } } });
+  for (const command of ["packs http", ...[...d.host.current().values()].filter((v) => v.pack === "http" && v.layout === "detail").map((v) => v.command)]) {
+    const page = await (await d.get2(command)).text();
+    assert.ok(!page.includes(H), command);
+  }
+  const { hits } = (await d.call<ReturnType<typeof search>>("find", "/ok")).said;
+  assert.equal(hits[0]!.about, H.replace(/[\r\n\t]+/g, " ").trim().slice(0, 120));
+});
+
+test("pretty leaves what isn't JSON alone, and changes no value", () => {
+  assert.equal(pretty("a: b"), "a: b");
+  assert.equal(pretty('"a\\"{,"'), '"a\\"{,"');
+  const long = '{"a":1.10,"b":[1e5,true,null,"x:,[]"],"c":{},"d":""}';
+  assert.equal(pretty(long).replace(/\n\s*/g, "").replace(/": /g, '":'), long);
+});
