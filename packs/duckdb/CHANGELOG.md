@@ -1,5 +1,11 @@
 # duckdb
 
+## 1.4.0 — 2026-12-29
+
+- On Dovre 2.0, it has a page of its own: what's open on the left, a query and its rows on the right. SQL is coloured and completed from your tables and columns, rows sort by a click on the header, and a value too long for its cell is read under the table. Stop ends the query in DuckDB too. A dropped file is opened right away.
+- `DuckDbRunner` takes a `signal`. One that ignores it still works, but Stop doesn't end its query.
+- Needs a core `dovre-2.0` with `covers` and `motion` for a pack's own page. The 1.x pack is unchanged.
+
 ## 1.3.0 — 2026-12-29
 
 - Runs on Dovre 2.0 too: `createDuckDbPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Drop a CSV, Parquet, JSON, DuckDB or SQLite file on its page, or open a path; no `DUCKDB_SOURCES`. First rows, and one read-only query at a time. The instance hands it what it runs (`defaultRunner`, and `sqliteRunner` for SQLite files) and the folder for dropped copies. Local only. Not there yet: the query agent, subfolders, files on the web and export. The 1.x pack is unchanged.

@@ -12,7 +12,7 @@ export type SqliteAsk = { path: string; immutable?: string; sql?: string; max: n
 type Tables = { tables: { name: string; cols: [string, string][] }[]; more: boolean };
 export type SqliteAnswer = Tables | { columns: string[]; rows: Record<string, string | null>[] } | { error: string };
 /** What the process wrote, or undefined when it was stopped or fell over. */
-export type SqliteRunner = (ask: SqliteAsk, timeoutMs: number) => Promise<string | undefined>;
+export type SqliteRunner = (ask: SqliteAsk, timeoutMs: number, signal?: AbortSignal) => Promise<string | undefined>;
 
 const CHILD = fileURLToPath(new URL("./sqlite-child.mts", import.meta.url));
 
@@ -31,11 +31,11 @@ export const isSqlite = (head: Buffer) => head.toString("latin1", 0, 16) === "SQ
 /** Its newest writes may be in a `-wal` file beside it. */
 export const isWal = (head: Buffer) => head[18] === 2 || head[19] === 2;
 
-export const sqliteRunner: SqliteRunner = (ask, timeoutMs) =>
+export const sqliteRunner: SqliteRunner = (ask, timeoutMs, signal) =>
   new Promise((done) => {
     const may = [CHILD, ask.path, `${ask.path}-wal`, `${ask.path}-shm`, `${ask.path}-journal`].map((p) => `--allow-fs-read=${p}`);
     // An empty environment: nothing in it is the query's business.
-    const child = execFile(process.execPath, ["--no-warnings", "--permission", ...may, CHILD], { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, env: {}, windowsHide: true },
+    const child = execFile(process.execPath, ["--no-warnings", "--permission", ...may, CHILD], { timeout: timeoutMs, signal, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, env: {}, windowsHide: true },
       (e, stdout) => done(e ? undefined : stdout));
     child.stdin!.on("error", () => {});
     child.stdin!.end(JSON.stringify(ask));

@@ -4,6 +4,9 @@
  * kept, the tables and the numbers are the same: an allowlist of attributes, never a body, header or
  * user id, and a day of it (metrics a week).
  *
+ * Its page is a script of its own (page/), through the contract's `app`, with the blocks for Terminal.
+ * It's told when something comes in, and reads the tables again.
+ *
  * Apps post to core's /ingest/otel-sink with a token made here. It's shown for ten minutes, from memory
  * only; Dovre keeps its hash. The token can send and never read.
  */
@@ -11,9 +14,10 @@ import { createHash } from "node:crypto";
 import { decode, extraKeys, levelName, parseLogs, parseMetrics, parseTraces, type Signal } from "./otlp.ts";
 import { encodeReply } from "./proto.ts";
 import {
-  BAD_ERR, ensureSchema, type ErrorSpan, insertLogs, insertPoints, insertSpans, LOG_RETENTION_MS, type LogEntry, MAX_LOGS, MAX_METRIC_ROWS, MAX_SPANS, METRIC_RETENTION_MS, type MetricTrend, prune, readLogs, readMetricTrends, readSummary, readTrace, type ServiceSum, SPAN_RETENTION_MS, type TraceSpan, WARN_ERR,
+  BAD_ERR, ensureSchema, type ErrorSpan, insertLogs, insertPoints, insertSpans, LOG_RETENTION_MS, type LogEntry, MAX_LOGS, MAX_METRIC_ROWS, MAX_SPANS, METRIC_RETENTION_MS, type MetricTrend, prune, readLogs, readMetricTrends, readSummary, readTrace, readTraces, type ServiceSum, SPAN_RETENTION_MS, type TraceSpan, type TraceSum, WARN_ERR,
 } from "./store.ts";
 import { treeOrder } from "./view.ts";
+import { pageOf } from "../page/kit.ts";
 import { definePack, details, type PackContext, type PackUi, source } from "dovre/canary/sdk.ts";
 
 const ID = "otel-sink";
@@ -36,6 +40,20 @@ type Seen = {
   /** A token just made, while it can be copied. */
   fresh?: string;
 };
+/** A log line as its page gets it. */
+export type Line = { id: number; at: number; service: string; severity: number; level: string; text: string; trace?: string; attrs?: string };
+/** What its page is told each time something came in. */
+export type Now = {
+  at: number;
+  services: (Pick<ServiceSum, "name" | "version" | "environment" | "n" | "errors" | "rpm" | "errPct" | "p50" | "p95" | "status" | "lastAt"> & { hours: [number, number][] })[];
+  traces: TraceSum[];
+  logs: Line[];
+  counts: Seen["counts"];
+  url: string;
+  token?: { madeAt: number; usedAt?: number };
+  fresh?: string;
+};
+type Asked = { service?: string; failed?: boolean; level?: number };
 type Opened = { trace: TraceSpan[]; logs: LogEntry[] } | { service: string; trends: MetricTrend[]; logs: LogEntry[] };
 
 /** Record ids a command can carry. A service's name can be anything, so its id is a hash. */
@@ -68,7 +86,53 @@ function logTable(ui: PackUi, title: string, logs: LogEntry[], now: number, o: {
   });
 }
 
+const line = (l: LogEntry): Line => ({
+  id: l.id, at: l.at_us / 1000, service: l.service, severity: l.severity, level: levelName(l.severity), text: said(l),
+  ...(l.trace_id ? { trace: l.trace_id } : {}), ...(l.attrs ? { attrs: l.attrs } : {}),
+});
+/** How often a page is told at most, and how often when nothing comes in, as the numbers are of the last minutes. */
+const TELL_MS = 1000;
+const STILL_MS = 30_000;
+
 export function createOtelSinkPack2() {
+  /** Pages waiting to hear that something came in. */
+  const waiting = new Set<() => void>();
+  const came = () => { for (const tell of [...waiting]) tell(); };
+  /** Until something comes in, `ms` have gone, or the page is left. */
+  const next = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
+    const end = () => { clearTimeout(timer); waiting.delete(end); signal.removeEventListener("abort", end); done(); };
+    const timer = setTimeout(end, ms);
+    waiting.add(end);
+    signal.addEventListener("abort", end, { once: true });
+    if (signal.aborted) end();
+  });
+  const pause = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
+  });
+  const asked = (v: unknown): Asked => {
+    const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+    return {
+      ...(typeof o.service === "string" && o.service && o.service.length <= 1000 ? { service: o.service } : {}),
+      ...(o.failed === true ? { failed: true } : {}), ...(typeof o.level === "number" && o.level > 0 ? { level: Math.min(24, Math.floor(o.level)) } : {}),
+    };
+  };
+  async function nowOf(ctx: PackContext, a: Asked): Promise<Now> {
+    await ensureSchema(ctx.db);
+    const [kept, traces, logs, token] = await Promise.all([
+      readSummary(ctx.db, ctx.now(), new Map()), readTraces(ctx.db, a), readLogs(ctx.db, { service: a.service, minSeverity: a.level }, 200), ctx.ingest.token(),
+    ]);
+    if (!kept.ok) throw new Error(kept.error);
+    const shown = fresh && ctx.now() - fresh.at < SHOWN_MS ? fresh.token : undefined;
+    return {
+      at: kept.at,
+      services: kept.services.map((s) => ({
+        name: s.name, version: s.version, environment: s.environment, n: s.n, errors: s.errors, rpm: s.rpm, errPct: s.errPct, p50: s.p50, p95: s.p95, status: s.status, lastAt: s.lastAt,
+        hours: s.hourly.map((h): [number, number] => [h.n, h.e]),
+      })),
+      traces, logs: logs.map(line), counts: kept.counts, url: ctx.ingest.url, ...(token ? { token } : {}), ...(shown ? { fresh: shown } : {}),
+    };
+  }
   let fresh: { token: string; at: number } | undefined;
   /** The services shown last, by the id their record has. */
   let named = new Map<string, string>();
@@ -118,8 +182,54 @@ export function createOtelSinkPack2() {
           ({ rejected, why } = p);
         }
         if (since.traces > MAX_SPANS / 10 || since.logs > MAX_LOGS / 10 || since.metrics > MAX_METRIC_ROWS / 10) await pruned(ctx);
+        came();
         if (d.proto) return { status: 200, body: encodeReply(rejected, why), contentType: "application/x-protobuf" };
         return { status: 200, body: JSON.stringify(rejected || why ? { partialSuccess: { [REJECTED[d.signal]]: rejected, errorMessage: why } } : {}), contentType: "application/json" };
+      },
+    },
+
+    app: {
+      ...pageOf(import.meta.url),
+      // The token's buttons stay Dovre's own, as they ask first.
+      covers: "blocks",
+      calls: {
+        watch: {
+          about: "Say what's there, and again each time something comes in",
+          async *run(ctx, input, { signal }) {
+            const a = asked(input);
+            while (!signal.aborted) {
+              // Heard from here on, so what comes in while it's read isn't missed.
+              const heard = next(STILL_MS, signal);
+              yield await nowOf(ctx, a);
+              await heard;
+              if (!signal.aborted) await pause(TELL_MS, signal);
+            }
+          },
+        },
+        trace: {
+          about: "Open a trace",
+          run: async (ctx, input) => {
+            const id = typeof input === "string" && /^[0-9a-f]{32}$/.test(input) ? input : undefined;
+            await ensureSchema(ctx.db);
+            if (!id) return { spans: [], logs: [] };
+            const [spans, logs] = await Promise.all([readTrace(ctx.db, id), readLogs(ctx.db, { trace: id }, 50)]);
+            return {
+              spans: treeOrder(spans).map(({ s, depth }) => ({
+                id: s.span_id, depth, name: s.name, service: s.service, kind: KIND[s.kind] ?? "", start: s.start_us, took: s.dur_us, failed: Boolean(s.err),
+                ...(s.err ? { wrong: wrong(s) } : {}), ...(s.err_msg ? { said: s.err_msg } : {}), ...(s.http_status ? { status: s.http_status } : {}),
+                ...(s.http_method || s.http_route ? { http: [s.http_method, s.http_route].filter(Boolean).join(" ") } : {}), ...(s.attrs ? { attrs: s.attrs } : {}),
+              })),
+              logs: logs.map(line),
+            };
+          },
+        },
+        metrics: {
+          about: "Read a service's metrics over a week",
+          run: async (ctx, input): Promise<MetricTrend[]> => {
+            await ensureSchema(ctx.db);
+            return typeof input === "string" && input.length <= 1000 ? readMetricTrends(ctx.db, input, ctx.now()) : [];
+          },
+        },
       },
     },
 

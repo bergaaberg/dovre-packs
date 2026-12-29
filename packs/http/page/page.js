@@ -1,32 +1,95 @@
 /**
- * The HTTP pack's page (../dovre2.ts), run by Dovre in the pack's part of it. Everything shown goes in
- * as text. What's typed and answered is in this page's memory only, and goes with it.
+ * The HTTP pack's page (../dovre2.ts), run by Dovre in the pack's part of it, after ../../page/kit.js.
+ * Everything shown goes in as text. What's typed and answered is in this page's memory only, and goes
+ * with it. The one thing the browser keeps is whether it was this machine or test.
  */
 const PLACES = { local: "This machine", test: "Test" };
 const SAFE = new Set(["GET", "HEAD"]);
+const HEADERS = ["Accept", "Accept-Language", "Authorization", "Cache-Control", "Content-Type", "Cookie", "If-None-Match", "Prefer", "X-Correlation-Id", "X-Requested-With"];
+const KEPT_PLACE = "dovre.http.place";
 
-function el(tag, props = {}, ...kids) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === false) continue;
-    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (k === "class") node.className = v;
-    else if (k === "value") node.value = v;
-    else node.setAttribute(k, v === true ? "" : v);
+/** `Name: value` lines as pairs, and back. */
+const pairsOf = (text, sign) => text.split(/\r?\n/).filter((l) => l.trim()).map((l) => { const at = l.indexOf(sign); return at < 0 ? [l.trim(), ""] : [l.slice(0, at).trim(), sign === ":" ? l.slice(at + 1).trim() : l.slice(at + 1)]; });
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Rows of a name and a value, with an empty one at the end to go on in. Lines pasted into a name become
+ * rows of their own.
+ */
+function rows({ motion, sign, what, known = [], signal }) {
+  const names = known.length > 0 && el("datalist", { id: `http-names-${what}` }, ...known.map((n) => el("option", { value: n })));
+  const body = el("div", { class: "pairs-in" });
+  const node = el("div", { class: "pairs" }, names, body);
+  let all = [];
+
+  function add([name, value], { kept, quiet } = {}) {
+    const row = {};
+    const typed = () => { if (row === all.at(-1) && (row.name.value || row.value.value)) add(["", ""]); row.node.classList.toggle("off", Boolean(row.name.value) && !row.value.value); };
+    row.name = el("input", { type: "text", class: "name", value: name, placeholder: "Name", "aria-label": `${what} name`, list: names ? names.id : undefined, autocomplete: "off", spellcheck: "false", oninput: typed,
+      onpaste: (e) => {
+        const text = e.clipboardData?.getData("text") ?? "";
+        if (!text.includes("\n") && !(sign === ":" ? /^[\w-]+:\s/ : /^[\w.[\]-]+=/).test(text)) return;
+        e.preventDefault();
+        const got = pairsOf(text, sign);
+        const at = all.indexOf(row);
+        const last = all.at(-1) === row;
+        if (!row.name.value && !row.value.value && !last) drop(row);
+        const made = got.map((p) => add(p, { quiet: true }));
+        // The empty one stays last.
+        const empty = all.filter((r) => !r.name.value && !r.value.value && !made.includes(r));
+        for (const r of empty) drop(r);
+        add(["", ""], { quiet: true });
+        settle(motion, made.map((r) => r.node));
+        (made.at(-1) ?? all[at]).value.focus();
+      } });
+    row.value = el("input", { type: "text", class: "value", value, placeholder: "Value", "aria-label": `${what} value`, autocomplete: "off", spellcheck: "false", oninput: typed });
+    row.node = el("div", { class: "pair" }, row.name, row.value,
+      kept ? el("small", { title: "Typed for the last request to this API" }, "kept") : "",
+      el("button", { type: "button", class: "bare", "aria-label": `Take out ${name || "this row"}`, onclick: () => { const next = all[all.indexOf(row) + 1] ?? all[0]; drop(row); if (!all.length) add(["", ""]); (next === row ? all[0] : next).name.focus(); } }, icon("x")));
+    all.push(row);
+    body.append(row.node);
+    if (name && !value) row.node.classList.add("off");
+    if (!quiet && !name) motion.animate(row.node, [{ opacity: 0 }, { opacity: 1 }], 200);
+    return row;
   }
-  node.append(...kids.filter((x) => x !== undefined && x !== false && x !== ""));
-  return node;
+  function drop(row) {
+    all = all.filter((r) => r !== row);
+    row.node.remove();
+  }
+  return {
+    node, add,
+    fill(list) { for (const r of [...all]) drop(r); for (const { pair, kept } of list) add(pair, { kept, quiet: true }); add(["", ""], { quiet: true }); },
+    /** Puts one before the empty row, or finds the one that's there. */
+    want(name, value) {
+      let row = all.find((r) => same(r.name.value, name));
+      if (!row) {
+        const last = all.at(-1);
+        row = add([name, value], { quiet: true });
+        if (!last.name.value && !last.value.value) { drop(last); add(["", ""], { quiet: true }); }
+        settle(motion, [row.node]);
+      } else if (!row.value.value) row.value.value = value;
+      row.node.classList.remove("off");
+      row.value.focus();
+      row.value.setSelectionRange(row.value.value.length, row.value.value.length);
+    },
+    get pairs() { return all.map((r) => [r.name.value.trim(), r.value.value]).filter(([n, v]) => n || v); },
+    get nameless() { return all.find((r) => !r.name.value.trim() && r.value.value)?.name; },
+  };
 }
 
-const size = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1000 ? `${Math.round(n / 1000)} KB` : `${n} bytes`);
-
-export default function ({ root, call, signal, onChange }) {
+export default function ({ root, call, signal, onChange, motion: given }) {
+  const motion = moving(given);
   let where = "local";
+  try { where = localStorage.getItem(KEPT_PLACE) === "test" ? "test" : "local"; } catch { /* A browser that keeps nothing. */ }
   let req; // What's open, as the pack gave it.
   let form; // The fields it's typed in.
   let hits = [];
   let at = -1;
   let finding, looking, opening, sending;
+  /** Headers typed, by API: the next request to the same one starts with them, and no other API does. */
+  const typedFor = new Map();
+  /** How each request went last, for as long as the page is open: how long it took, and its JSON. */
+  const last = new Map();
 
   // ── Find ──
   const list = el("div", { class: "hits", id: "http-hits", role: "listbox", "aria-label": "Requests", hidden: true });
@@ -57,9 +120,10 @@ export default function ({ root, call, signal, onChange }) {
     },
   });
   const pasted = (text) => /^\s*(curl\s|https?:\/\/)/i.test(text);
-  const box = el("div", { class: "finder", onfocusout: (e) => { if (!box.contains(e.relatedTarget)) show(false); } }, find, list);
+  const box = el("div", { class: "finder", onfocusout: (e) => { if (!box.contains(e.relatedTarget)) show(false); } }, icon("search"), find, list);
 
   function show(on) {
+    if (on && list.hidden) motion.animate(list, [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }], 160);
     list.hidden = !on;
     find.setAttribute("aria-expanded", String(on));
     if (!on) find.removeAttribute("aria-activedescendant");
@@ -76,6 +140,19 @@ export default function ({ root, call, signal, onChange }) {
     const q = find.value;
     await looking;
     if (find.value === q && hits.length) open({ id: hits[Math.max(at, 0)].id });
+  }
+  /** The words looked for, marked where they are. */
+  function found(text, words) {
+    const out = [];
+    let rest = text;
+    while (rest) {
+      const low = rest.toLowerCase();
+      const next = words.map((w) => [low.indexOf(w), w]).filter(([i]) => i >= 0).sort((a, b) => a[0] - b[0] || b[1].length - a[1].length)[0];
+      if (!next) break;
+      out.push(rest.slice(0, next[0]), el("b", {}, rest.slice(next[0], next[0] + next[1].length)));
+      rest = rest.slice(next[0] + next[1].length);
+    }
+    return [...out, rest];
   }
   async function look() {
     finding?.abort();
@@ -98,9 +175,10 @@ export default function ({ root, call, signal, onChange }) {
     if (mine.signal.aborted) return;
     hits = got.hits;
     at = -1;
+    const words = q.toLowerCase().split(/[\s/]+/).filter(Boolean);
     list.replaceChildren(
       ...hits.map((h, i) => el("div", { class: "hit", role: "option", id: `http-hit-${i}`, "aria-selected": "false", onmousedown: (e) => e.preventDefault(), onclick: () => open({ id: h.id }) },
-        verb(h.method), el("span", { class: "path" }, h.path), el("span", { class: "about" }, h.about), el("span", { class: "api" }, h.api))),
+        verb(h.method), el("span", { class: "hit-in" }, el("span", { class: "path" }, ...found(h.path, words)), h.about && el("span", { class: "about" }, ...found(h.about, words))), el("span", { class: "api" }, ...found(h.api, words)))),
       ...(hits.length ? [] : [el("p", { class: "quiet" }, "No request matches. A whole URL works too.")]),
       ...(got.more ? [el("p", { class: "quiet" }, `${got.more} more. Another word narrows it down.`)] : []),
     );
@@ -109,18 +187,63 @@ export default function ({ root, call, signal, onChange }) {
   const verb = (m) => el("span", { class: `verb ${SAFE.has(m) ? "reads" : m === "DELETE" ? "removes" : "writes"}` }, m);
 
   // ── Where ──
-  const places = el("div", { class: "places", role: "group", "aria-label": "Where it's sent" },
-    ...Object.entries(PLACES).map(([key, label]) => el("button", { type: "button", "data-place": key, onclick: () => go(key) }, label)));
+  const places = choice({ motion, extra: "places", label: "Where it's sent", value: where, options: Object.entries(PLACES).map(([key, label]) => ({ key, label })), onpick: go });
   function go(key) {
     where = key;
-    for (const b of places.children) b.setAttribute("aria-pressed", String(b.dataset.place === where));
-    if (form) form.base.textContent = baseText();
+    try { localStorage.setItem(KEPT_PLACE, key); } catch { /* A browser that keeps nothing. */ }
+    places.set(key);
+    if (!form) return;
+    const text = baseText();
+    if (form.base.textContent !== text) {
+      form.base.textContent = text;
+      motion.animate(form.base, [{ opacity: 0.2 }, { opacity: 1 }], 260);
+    }
+    form.base.classList.toggle("unknown", req.id !== undefined && !req.at[where]);
   }
-  const baseText = () => (req.id === undefined ? "" : req.at[where] ?? `${req.api}, not known on ${PLACES[where].toLowerCase()}`);
+  const baseText = () => (req.id === undefined ? "" : req.at[where] ?? `${req.api}, not known on ${PLACES[where].toLowerCase()} `);
+
+  // ── Before anything's open ──
+  const home = el("div", { class: "home" });
+  let homeSaid = "";
+  async function drawHome(settled) {
+    let apis;
+    try {
+      apis = await call("apis");
+    } catch (err) {
+      if (!signal.aborted && !homeSaid) home.replaceChildren(el("p", { class: "problem", role: "alert" }, err.message));
+      return;
+    }
+    const said = JSON.stringify(apis);
+    if (said === homeSaid) return;
+    homeSaid = said;
+    const again = el("button", { type: "button", class: "small", onclick: lookAgain }, icon("again"), "Look again");
+    home.replaceChildren(
+      el("div", { class: "panel-head" }, el("h3", {}, apis.length ? "Your APIs" : "No APIs found"), el("div", { class: "end" }, again)),
+      apis.length ? el("div", { class: "apis" }, ...apis.map((a) => el("button", { type: "button", class: "api-card", disabled: !a.count, title: a.problem, onclick: () => { find.value = `${a.name} `; find.focus(); looking = look(); } },
+        el("strong", {}, a.name),
+        el("span", {}, a.count ? plural(a.count, "request", "requests") : "Can't be read"),
+        a.problem ? el("small", { class: "warn" }, a.count ? "Description not up to date" : a.problem) : el("small", {}, [a.local && "This machine", a.test && "Test"].filter(Boolean).join(" · ") || "No known address"))))
+        : el("p", { class: "quiet" }, "There are no OpenAPI files in the checkouts. A URL or a curl in the field above works all the same."),
+    );
+    if (settled) settle(motion, home.querySelectorAll(".api-card"), { step: 18 });
+  }
+  async function lookAgain(e) {
+    const button = e.currentTarget;
+    button.disabled = true;
+    button.classList.add("turning");
+    let bad;
+    try { await call("look"); } catch (err) { bad = err.message; }
+    if (signal.aborted) return;
+    homeSaid = "";
+    await drawHome();
+    if (bad) home.append(el("p", { class: "problem", role: "alert" }, bad));
+  }
 
   // ── Fill in ──
-  const editor = el("div", { class: "editor" });
+  const ask = el("div", { class: "ask" });
   const result = el("div", { class: "result" });
+  const work = el("div", { class: "work", hidden: true }, ask, result);
+  const lone = el("div", { class: "lone" });
 
   async function open(what) {
     opening?.abort();
@@ -134,27 +257,56 @@ export default function ({ root, call, signal, onChange }) {
       return;
     }
     if (mine.signal.aborted) return;
-    sending?.abort();
     if (got.no) return say(got.no);
+    sending?.abort();
+    keepHeaders();
     req = got;
     if (what.id) find.value = "";
     hits = [];
     list.replaceChildren();
-    result.replaceChildren();
+    lone.replaceChildren();
     draw();
-    (form.gaps.find((x) => !x.input.value)?.input ?? form.button).focus();
+    home.hidden = true;
+    work.hidden = false;
+    rest();
+    settle(motion, ask.querySelectorAll(".line, .part"));
+    motion.animate(result, [{ opacity: 0 }, { opacity: 1 }], 300, 120);
+    (form.gaps.find((x) => !x.input.value)?.input ?? form.query.find((x) => x.required && !x.input.value)?.input ?? form.button).focus();
   }
-  /** Said where the answer would be, with whatever was open left as it was. */
-  const say = (text) => result.replaceChildren(el("p", { class: "problem", role: "alert" }, text));
+  function close() {
+    sending?.abort();
+    keepHeaders();
+    req = form = undefined;
+    work.hidden = true;
+    home.hidden = false;
+    drawHome();
+    settle(motion, home.querySelectorAll(".api-card"), { step: 12 });
+    find.focus();
+  }
+  /** Said beside what was open, which is left as it was. */
+  function say(text) {
+    const said = el("p", { class: "problem", role: "alert" }, text);
+    if (work.hidden) lone.replaceChildren(said);
+    else result.replaceChildren(el("div", { class: "panel" }, said));
+    motion.animate(said, [{ opacity: 0 }, { opacity: 1 }], 200);
+  }
+  /** Where the answer will be, while there's none. */
+  function rest() {
+    result.replaceChildren(el("div", { class: "panel empty" }, icon("play"), el("p", { class: "quiet" }, "The answer comes here."), el("p", { class: "quiet" }, el("kbd", {}, runKeys()), " sends from anywhere in the request")));
+  }
+  const apiOf = () => (req.id === undefined ? (URL.canParse(req.path) ? new URL(req.path).origin : "") : req.api);
+  function keepHeaders() {
+    if (form) typedFor.set(apiOf(), form.headers.pairs.filter(([n, v]) => n && v && !same(n, "Content-Type")));
+  }
 
   function draw() {
     // Typed for the last request, and asked for by this one too.
     const before = new Map([...(form?.gaps ?? []), ...(form?.query ?? [])].map((x) => [x.name, x.input.value]));
-    const input = (i, more) => ({ name: i.name, required: i.required, input: el("input", { type: "text", value: before.get(i.name) ?? "", title: i.about || i.name, autocomplete: "off", spellcheck: "false", ...more }) });
+    const input = (i, more) => ({ name: i.name, about: i.about, required: i.required, input: el("input", { type: "text", value: before.get(i.name) ?? "", title: i.about || i.name, autocomplete: "off", spellcheck: "false", oninput: (e) => e.target.removeAttribute("aria-invalid"), ...more }) });
     const gaps = req.gaps.map((g) => input(g, { class: "gap", placeholder: g.name, "aria-label": g.name }));
     const fit = (x) => { x.input.style.width = `${Math.min(Math.max(x.input.value.length, x.name.length) + 4, 44)}ch`; };
     for (const g of gaps) { fit(g); g.input.addEventListener("input", () => fit(g)); }
-    const query = req.query.map((q) => input(q, { placeholder: q.required ? "needed" : "any" }));
+    const query = req.query.map((q) => input(q, { placeholder: q.required ? "needed" : "any", "aria-label": q.name }));
     const drawn = new Set();
     const path = req.path.split(/(\{[^{}/]{1,100}\})/).map((part) => {
       const g = gaps.find((x) => `{${x.name}}` === part);
@@ -165,32 +317,87 @@ export default function ({ root, call, signal, onChange }) {
       return g.input;
     });
     const base = el("span", { class: "base" });
-    const headers = el("textarea", { rows: String(Math.min(Math.max(req.headers.split("\n").length, 2), 8)), spellcheck: "false", "aria-label": "Headers, one to a line", placeholder: "Authorization: Bearer …", value: req.headers });
-    const body = req.body && el("textarea", { rows: String(Math.min(Math.max(req.body.text.split("\n").length, 3), 18)), spellcheck: "false", value: req.body.text });
-    const button = el("button", { type: "submit", class: "primary" }, "Send");
-    form = { gaps, query, headers, body, base, button };
-    editor.replaceChildren(el("form", { onsubmit: (e) => { e.preventDefault(); sending ? sending.abort() : submit(); } },
-      el("div", { class: "line" }, verb(req.method), el("span", { class: "address" }, base, ...path), button),
-      req.about && el("p", { class: "quiet" }, req.about),
-      query.length > 0 && el("div", { class: "query" }, ...query.map((q) => el("label", {}, q.name, q.input))),
-      body && el("label", { class: "body" }, req.id === undefined ? "Body" : req.body.kind === "form" ? "Body, one name=value to a line" : req.body.text ? "Body, filled in from the API's description" : "Body", body),
-      el("details", { open: /: *$/m.test(req.headers) || req.notes.some((n) => n.includes("Headers")) }, el("summary", {}, "Headers"), headers),
-      ...req.notes.map((n) => el("p", { class: "quiet" }, n)),
+
+    const given = pairsOf(req.headers, ":");
+    const kept = typedFor.get(apiOf()) ?? [];
+    const headers = rows({ motion, sign: ":", what: "Header", known: [...new Set([...given.map(([n]) => n), ...kept.map(([n]) => n), ...HEADERS])] });
+    headers.fill([
+      ...given.map((pair) => { const k = !pair[1] && kept.find(([n]) => same(n, pair[0])); return k ? { pair: k, kept: true } : { pair }; }),
+      ...kept.filter(([n]) => !given.some(([g]) => same(g, n))).map((pair) => ({ pair, kept: true })),
+    ]);
+    const signIn = req.signIn && !kept.some(([n]) => /auth|cookie|key|token|impostor/i.test(n))
+      && el("div", { class: "ask-in" }, icon("key"), el("span", {}, "Its description asks for a sign-in."), el("button", { type: "button", class: "small", onclick: () => { signIn.remove(); headers.want("Authorization", "Bearer "); } }, "Add one"));
+
+    const button = el("button", { type: "submit", class: "primary send" }, icon("play"), el("span", {}, "Send"), el("kbd", {}, runKeys()));
+    form = { gaps, query, headers, base, button, body: undefined };
+    ask.replaceChildren(el("form", { class: "panel", onsubmit: (e) => { e.preventDefault(); sending ? sending.abort() : submit(); }, onkeydown: (e) => { if (isRun(e)) { e.preventDefault(); if (!sending) submit(); } } },
+      el("div", { class: "line" },
+        el("div", { class: "line-top" }, el("button", { type: "button", class: "bare", "aria-label": "Back to the APIs", title: "Back to the APIs", onclick: close }, icon("back")), verb(req.method), el("span", { class: "quiet" }, [req.api, req.about].filter(Boolean).join(" · ")), button),
+        el("div", { class: "address" }, base, ...path)),
+      query.length > 0 && el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Query")),
+        ...query.map((q) => el("label", { class: "asked" }, el("span", { class: "asked-name" }, q.name, q.required && el("i", { title: "Needed" }, "*")), q.input, q.about && el("small", {}, q.about)))),
+      bodyPart(),
+      el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Headers"), el("small", { class: "quiet" }, "One without a value isn't sent")), signIn, headers.node),
+      ...req.notes.map((n) => el("p", { class: "quiet part" }, n)),
     ));
     go(where);
+  }
+
+  function bodyPart() {
+    if (!req.body) return "";
+    if (req.body.kind === "form") {
+      const fields = rows({ motion, sign: "=", what: "Field" });
+      fields.fill(pairsOf(req.body.text, "=").map((pair) => ({ pair })));
+      form.body = { get value() { return fields.pairs.map(([n, v]) => `${n}=${v}`).join("\n"); }, focus: () => fields.node.querySelector("input").focus(), get nameless() { return fields.nameless; } };
+      return el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Form")), fields.node);
+    }
+    const json = req.body.kind === "json";
+    const state = el("small", { class: "state", role: "status" });
+    const tidy = el("button", { type: "button", class: "small", onclick: () => { const tree = jsonNodes(code.value); if (tree) { code.set(written(tree)); check(); } } }, "Tidy");
+    const reset = el("button", { type: "button", class: "small", hidden: true, onclick: () => { code.set(req.body.text); check(); code.input.focus(); } }, icon("again"), "Start over");
+    let soon;
+    const code = editor({ value: req.body.text, lang: json ? "json" : undefined, label: "Body", placeholder: json ? "{ }" : "", oninput: () => { clearTimeout(soon); soon = setTimeout(check, 350); } });
+    const from = req;
+    function check() {
+      reset.hidden = code.value === from.body.text;
+      if (!json) return;
+      const why = code.value.trim() ? wrongJson(code.value) : undefined;
+      state.textContent = why ?? "";
+      tidy.disabled = Boolean(why) || !code.value.trim();
+    }
+    form.body = { get value() { return code.value; }, focus: () => code.input.focus(), node: code.node };
+    check();
+    return el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Body"), state, el("div", { class: "end" }, reset, json && tidy)), code.node);
+  }
+  /** What's wrong with it and on which line, without quoting it. */
+  function wrongJson(text) {
+    try { JSON.parse(text); return undefined; } catch (err) {
+      const spot = /position (\d+)/.exec(err.message)?.[1];
+      const line = /line (\d+)/.exec(err.message)?.[1] ?? (spot && text.slice(0, Number(spot)).split("\n").length);
+      return line ? `Not valid JSON, line ${line}` : "Not valid JSON yet";
+    }
+  }
+  /** JSON a value to a line, with the values as they were written. */
+  function written(n, deep = "") {
+    if (!holds(n) || !n.kids.length) return holds(n) ? (n.kind === "obj" ? "{}" : "[]") : n.s;
+    const inner = `${deep}  `;
+    const lines = n.kids.map(([name, k]) => `${inner}${n.kind === "obj" ? `${JSON.stringify(name)}: ` : ""}${written(k, inner)}`);
+    return `${n.kind === "obj" ? "{" : "["}\n${lines.join(",\n")}\n${deep}${n.kind === "obj" ? "}" : "]"}`;
   }
 
   // ── Send ──
   function missing() {
     const empty = [...form.gaps, ...form.query.filter((q) => q.required)].filter((x) => !x.input.value.trim());
+    for (const x of empty) { x.input.setAttribute("aria-invalid", "true"); nudge(motion, x.input); }
     if (empty.length) {
       empty[0].input.focus();
       return `Fill in ${empty.map((x) => x.name).join(" and ")} first.`;
     }
+    const nameless = form.headers.nameless ?? form.body?.nameless;
+    if (nameless) { nameless.focus(); nudge(motion, nameless); return "One of the values has no name."; }
     if (req.id !== undefined && !req.at[where]) return `Dovre doesn't know where ${req.api} is on ${PLACES[where].toLowerCase()}.`;
-    if (req.body?.kind === "json" && form.body.value.trim()) {
-      try { JSON.parse(form.body.value); } catch (err) { form.body.focus(); return `The body isn't valid JSON, so it wasn't sent. ${err.message}`; }
-    }
+    const wrong = req.body?.kind === "json" && form.body.value.trim() && wrongJson(form.body.value);
+    if (wrong) { form.body.focus(); nudge(motion, form.body.node); return `${wrong}, so it wasn't sent.`; }
   }
   const values = (list) => Object.fromEntries(list.map((x) => [x.name, x.input.value]));
 
@@ -200,47 +407,96 @@ export default function ({ root, call, signal, onChange }) {
     const mine = (sending = new AbortController());
     const { button } = form;
     const reads = SAFE.has(req.method);
-    const sent = { req, where };
-    button.textContent = "Stop";
-    result.replaceChildren(el("p", { class: "quiet", role: "status" }, "Waiting for an answer…"));
+    const place = req.id === undefined ? "" : PLACES[where];
+    const sent = { req, where, place, key: JSON.stringify([req.method, req.id ?? req.path, where]) };
+    const had = last.get(sent.key);
+    const label = (name, text, stop) => { button.replaceChildren(icon(name), el("span", {}, text), ...(stop ? [] : [el("kbd", {}, runKeys())])); button.classList.toggle("primary", !stop); };
+    label("stop", "Stop", true);
+    const wait = waiting({ motion, signal, title: place ? `Waiting for ${sent.where === "test" ? "test" : "this machine"}` : "Waiting for an answer", note: had ? `It took ${took(had.ms)} last time.` : "" });
+    const late = setTimeout(() => wait.say("Dovre gives up after 30 seconds."), 12_000);
+    result.replaceChildren(el("div", { class: "panel" }, wait.node));
+    // On a phone the answer is under the request, out of sight.
+    if (result.getBoundingClientRect().top > innerHeight - 120) result.scrollIntoView({ block: "center", behavior: "smooth" });
     let got;
     try {
       await call(reads ? "get" : "send", {
-        headers: form.headers.value, ...(form.body ? { body: form.body.value } : {}),
+        headers: form.headers.pairs.map(([n, v]) => `${n}: ${v}`).join("\n"), ...(form.body ? { body: form.body.value } : {}),
         ...(req.id === undefined ? { method: req.method, url: req.path } : { id: req.id, where, path: values(form.gaps), query: values(form.query) }),
       }, { signal: mine.signal, onValue: (v) => { got = v; } });
     } catch (err) {
       // Something that changes things and didn't go well ends in an error too, after saying why.
       if (!got) got = mine.signal.aborted ? { failed: "Stopped.", mayHave: !reads } : { failed: err.message, mayHave: !reads };
     }
+    clearTimeout(late);
+    wait.stop();
     if (sending === mine) sending = undefined;
-    button.textContent = "Send";
     // Another request was opened meanwhile, or the page was left.
     if (signal.aborted || req !== sent.req) return;
-    answer(got, sent);
+    label("play", "Send");
+    answer(got, sent, had);
   }
 
-  function answer(got, sent) {
+  function failed(got, sent) {
+    const toTest = got.down && sent.where === "local" && sent.req.at.test;
+    return el("div", { class: "panel answer", role: "alert" },
+      el("div", { class: "head" }, el("span", { class: `pill ${got.failed === "Stopped." ? "" : "bad"}` }, got.failed)),
+      got.down && sent.where === "local" && sent.req.api && el("p", {}, `${sent.req.api} isn't running on this machine, at ${sent.req.at.local}.`),
+      got.mayHave && el("p", {}, "It may have gone through."),
+      toTest && el("div", {}, el("button", { type: "button", onclick: () => { go("test"); submit(); } }, "Send it to test instead")));
+  }
+
+  function answer(got, sent, had) {
     if (got.no) return say(got.no);
     if (got.failed) {
-      const toTest = got.down && sent.where === "local" && sent.req.at.test;
-      return result.replaceChildren(el("div", { class: "answer", role: "alert" },
-        el("h2", {}, got.failed),
-        got.down && sent.where === "local" && sent.req.api && el("p", {}, `${sent.req.api} isn't running on this machine, at ${sent.req.at.local}.`),
-        got.mayHave && el("p", {}, "It may have gone through."),
-        toTest && el("button", { type: "button", onclick: () => { go("test"); submit(); } }, "Send it to test instead")));
+      const node = failed(got, sent);
+      result.replaceChildren(node);
+      return settle(motion, node.children);
     }
     const a = got.answer;
-    const words = [`${a.ms} ms`, size(a.size), sent.req.id === undefined ? "" : PLACES[sent.where]].filter(Boolean).join(" · ");
-    result.replaceChildren(el("div", { class: "answer" },
-      el("div", { class: "head", role: "status" }, el("h2", { class: a.status < 300 ? "good" : a.status < 400 ? "" : "bad" }, `${a.status} ${a.reason}`.trim()), el("span", { class: "quiet" }, words)),
-      a.binary ? el("p", { class: "quiet" }, `Not text${a.type ? ` (${a.type})` : ""}, so it isn't shown.`) : a.text ? el("pre", { tabindex: "0", "aria-label": "Answer" }, a.text) : el("p", { class: "quiet" }, "No body."),
+    const tree = a.json && !a.cut ? jsonNodes(a.text) : undefined;
+    last.set(sent.key, { ms: a.ms, tree });
+    const tone = a.status < 300 ? "good" : a.status < 400 ? "" : "bad";
+    const changed = tree && had?.tree ? changes(tree, had.tree) : undefined;
+    const pill = el("span", { class: `pill ${tone}` }, `${a.status} ${a.reason}`.trim());
+    const facts = [took(a.ms), size(a.size), sent.place].filter(Boolean).map((t) => el("span", {}, t));
+
+    const shown = el("div", { class: "shown" });
+    const tools = el("div", { class: "tools" });
+    const views = {
+      answer() {
+        if (a.binary) return [el("p", { class: "quiet" }, `Not text${a.type ? ` (${a.type})` : ""}, so it isn't shown.`)];
+        if (!a.text) return [el("p", { class: "quiet" }, "No body.")];
+        const plain = () => el("pre", { tabindex: "0", "aria-label": "Answer" }, a.text);
+        if (!tree || !holds(tree)) { tools.append(copyButton(a.text)); return [plain()]; }
+        const looked = jsonTree(tree, { old: had?.tree, motion });
+        let soon;
+        const filter = el("input", { type: "text", class: "filter", placeholder: "Find in the answer", "aria-label": "Find in the answer", autocomplete: "off", spellcheck: "false", oninput: () => { clearTimeout(soon); soon = setTimeout(() => looked.look(filter.value), 140); } });
+        const as = choice({ motion, label: "Shown as", value: "tree", options: [{ key: "tree", label: "Tree" }, { key: "text", label: "Text" }], onpick: (k) => { filter.disabled = k === "text"; body.replaceChildren(k === "text" ? plain() : looked.node); } });
+        const body = el("div", {}, looked.node);
+        tools.append(filter, as.node, copyButton(a.text));
+        return [body];
+      },
+      headers() {
+        tools.append(copyButton(a.headers.map(([k, v]) => `${k}: ${v}`).join("\n")));
+        return [el("dl", { class: "got-headers" }, ...a.headers.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]))];
+      },
+    };
+    const pick = (key) => { tools.replaceChildren(); shown.replaceChildren(...views[key]()); motion.animate(shown, [{ opacity: 0 }, { opacity: 1 }], 180); };
+    const tabs = choice({ motion, tabs: true, label: "What came back", value: "answer", options: [{ key: "answer", label: "Answer" }, { key: "headers", label: "Headers", count: a.headers.length }], onpick: pick });
+    const node = el("div", { class: "panel answer" },
+      el("div", { class: "head", role: "status" }, pill, el("span", { class: "facts" }, ...facts),
+        changed !== undefined && el("span", { class: `changed${changed ? " some" : ""}` }, changed ? `${plural(changed, "value", "values")} changed since last time` : "Same as last time")),
+      el("div", { class: "bar" }, tabs.node, tools),
       a.cut && el("p", { class: "quiet" }, `Only the first ${size(a.size)} are shown.`),
-      el("details", {}, el("summary", {}, `${a.headers.length} headers`), el("pre", {}, a.headers.map(([k, v]) => `${k}: ${v}`).join("\n")))));
+      shown);
+    result.replaceChildren(node);
+    pick("answer");
+    settle(motion, node.children, { step: 40 });
+    motion.animate(pill, [{ boxShadow: "0 0 0 0 currentColor" }, { boxShadow: "0 0 0 9px transparent" }], 700, 120);
   }
 
-  root.append(el("div", { class: "top" }, box, places), editor, result);
-  go(where);
+  root.append(el("div", { class: "http" }, el("div", { class: "top" }, box, places.node), lone, home, work));
+  drawHome(true);
   // The blocks around this were read again. What's typed and answered stays, and an open list may be old.
-  onChange(() => { if (!list.hidden) look(); });
+  onChange(() => { if (!list.hidden) look(); if (!home.hidden) drawHome(); });
 }

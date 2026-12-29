@@ -14,8 +14,8 @@
  *
  * What's sent and answered goes to that page only: never kept, logged, searchable or given to a model.
  */
-import { readFileSync } from "node:fs";
 import { definePack, source } from "dovre/canary/sdk.ts";
+import { pageOf } from "../page/kit.ts";
 import { type Api, findApis, type Given, opOf, search, withGiven } from "./found.ts";
 import { fromCurl, fullUrl, headerLines, MAX_BODY_IN, MAX_HEADERS, MAX_URL, METHODS, sentBody, sentHeaders } from "./model.ts";
 import { specDoc, specOps } from "./openapi.ts";
@@ -48,8 +48,12 @@ export type Opened = {
   query: Input[];
   headers: string;
   body?: { text: string; kind: "json" | "form" | "text" };
+  /** Its description asks for a sign-in, and nothing fills that in. */
+  signIn?: boolean;
   notes: string[];
 };
+/** An API as the page lists it before anything's open. */
+export type Listed = { name: string; count: number; local: boolean; test: boolean; problem?: string };
 export type Outcome = { answer: Omit<Answer, "text"> & { text: string; json: boolean } } | { failed: string; down: boolean; mayHave: boolean } | { no: string };
 
 const HITS = 12;
@@ -67,7 +71,6 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const str = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : undefined);
 /** What was typed, by name. Anything that isn't text is left out. */
 const typed = (v: unknown) => new Map(isObj(v) ? Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].length <= 2000) : []);
-const file = (name: string) => readFileSync(new URL(`./page/${name}`, import.meta.url), "utf8");
 const GAP = /\{([^{}/]{1,100})\}/g;
 
 /** Whether what was pasted is a URL or a curl command, and not words to look for. */
@@ -166,8 +169,8 @@ export function createHttpPack2(o: HttpOptions) {
           kind: doc.req.mode === "raw" ? "text" as const : doc.req.mode,
         },
       }),
+      ...(signIn ? { signIn } : {}),
       notes: [
-        ...(signIn ? ["Its description asks for a sign-in. Put that under Headers."] : []),
         ...(upload ? ["It takes a file, and that can't be sent from here yet."] : []),
       ],
     };
@@ -289,9 +292,20 @@ export function createHttpPack2(o: HttpOptions) {
     },
 
     app: {
-      script: file("page.js"),
-      styles: file("page.css"),
+      ...pageOf(import.meta.url),
+      covers: "page",
       calls: {
+        apis: {
+          about: "List the APIs",
+          run: async (): Promise<Listed[]> => (await known()).filter((a) => a.ops.length || a.problem)
+            .map((a) => ({ name: a.name, count: a.ops.length, local: Boolean(a.local), test: Boolean(a.test), ...(a.problem || a.stale ? { problem: a.problem ?? a.stale } : {}) })),
+        },
+        look: {
+          about: "Look through the checkouts and ask for the descriptions again",
+          // Dovre reads the source again after a call that writes, and that's the looking.
+          writes: true,
+          run: () => { again = true; },
+        },
         find: {
           about: "Look for a request",
           run: async (_ctx, input) => search(await known(), str(input, 1000) ?? "", HITS),

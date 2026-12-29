@@ -177,7 +177,8 @@ const caBundle = () => (ca === undefined ? (ca = CA_FILES.find((f) => existsSync
 
 export type DuckDbRunner = (
   args: string[],
-  opts?: { input?: string; timeoutMs?: number }
+  /** `signal` stops it, for whoever asked and doesn't want to know any more. */
+  opts?: { input?: string; timeoutMs?: number; signal?: AbortSignal }
 ) => Promise<{ stdout: string; stderr: string; code?: number }>;
 
 export const defaultRunner: DuckDbRunner = async (args, opts = {}) => {
@@ -190,6 +191,7 @@ export const defaultRunner: DuckDbRunner = async (args, opts = {}) => {
       timeout: opts.timeoutMs ?? 30_000,
       maxBuffer: 16 * 1024 * 1024,
       env,
+      signal: opts.signal,
     });
     if (opts.input && child.child.stdin) {
       child.child.stdin.write(opts.input);

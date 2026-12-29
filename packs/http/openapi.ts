@@ -58,7 +58,8 @@ export function sample(root: Json, schema: Json | undefined, depth = 0, seen = n
   for (const k of ["allOf", "oneOf", "anyOf"] as const) {
     const list = s[k];
     if (!Array.isArray(list) || !list.length) continue;
-    if (k !== "allOf") return sample(root, list[0], depth + 1, inner);
+    // One that can be left out often has null first, and that's nothing to start from.
+    if (k !== "allOf") return sample(root, list.find((x) => { const one = deref(root, x); return !isObj(one) || one.type !== "null"; }) ?? list[0], depth + 1, inner);
     const parts = list.map((x) => sample(root, x, depth + 1, inner));
     return parts.every(isObj) ? Object.assign({}, ...parts) : (parts[0] ?? null);
   }
