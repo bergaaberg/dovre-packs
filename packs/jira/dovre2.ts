@@ -184,9 +184,9 @@ export function createJiraPack2(o: { env: Env; client: AtlassianClient }) {
 
   return definePack({
     id: "jira",
-    name: "Jira",
+    name: "Jira (MCP)",
     icon: "ticket",
-    about: "Your Jira tickets, what moved in the projects you follow, and filing new ones.",
+    about: "Your Jira tickets, what moved in the projects you follow, and filing new ones, through Atlassian's MCP server.",
     execution: "local-only",
 
     sources: {
