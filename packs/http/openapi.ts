@@ -238,7 +238,7 @@ export const fileNameOf = (title: string) => `${title.toLowerCase().replace(/[^a
 export type SpecOp = { method: Method; path: string; summary: string; tag: string };
 
 /** A spec's operations for the catalog (catalog.ts), without building requests. */
-export function specOps(text: string): { ok: true; title: string; ops: SpecOp[] } | { ok: false; error: string } {
+export function specOps(text: string): { ok: true; title: string; /** Its first server, as written. */ server: string; ops: SpecOp[] } | { ok: false; error: string } {
   const r = read(text);
   if (!r.ok) return r;
   const spec = r.v;
@@ -257,7 +257,7 @@ export function specOps(text: string): { ok: true; title: string; ops: SpecOp[] 
     }
   }
   const info = isObj(spec.info) ? spec.info : {};
-  return { ok: true, title: one(info.title, 120) || "OpenAPI", ops };
+  return { ok: true, title: one(info.title, 120) || "OpenAPI", server: serverOf(spec, typeof spec.swagger === "string"), ops };
 }
 
 /** One operation's reference, for the Quick view: what to send and what comes back. */

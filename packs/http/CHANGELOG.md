@@ -1,5 +1,9 @@
 # http
 
+## 1.3.0 — 2026-12-29
+
+- Runs on Dovre 2.0 too, as a new client and not a port: `createHttpPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Find a request over every OpenAPI file in the checkouts, or paste a URL or a curl; fill in what's missing in the path; send it to this machine or to test. Where an API answers on this machine comes from its `launchSettings.json`, and where test is from the instance (`test`, `testOrigins`); nothing else gets a request. What's sent and answered is on that page only. Not there yet: signing in for you, comparing, following, keeping and chains. Local only. The 1.x pack is unchanged.
+
 ## 1.2.3 — 2026-12-18
 
 - Drops the page description Bino read (`about`, retired in pack API 2.14); the "needs your click" pill styles itself instead of borrowing core's chat class.
