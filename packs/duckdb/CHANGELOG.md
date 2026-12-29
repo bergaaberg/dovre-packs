@@ -1,5 +1,9 @@
 # duckdb
 
+## 1.3.0 — 2026-12-29
+
+- Runs on Dovre 2.0 too: `createDuckDbPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Drop a CSV, Parquet, JSON, DuckDB or SQLite file on its page, or open a path; no `DUCKDB_SOURCES`. First rows, and one read-only query at a time. The instance hands it what it runs (`defaultRunner`, and `sqliteRunner` for SQLite files) and the folder for dropped copies. Local only. Not there yet: the query agent, subfolders, files on the web and export. The 1.x pack is unchanged.
+
 ## 1.2.1 — 2026-11-14
 
 - First run suggests it to analysts, to whoever keeps data in files, and where a checkout has a .duckdb or .parquet file. Nothing changes in what it does.
