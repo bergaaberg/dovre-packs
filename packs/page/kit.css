@@ -26,6 +26,13 @@ mark { border-radius: 3px; background: var(--cx-accent-wash); color: inherit; bo
 .waiting-text strong { font: 600 16px/1.4 var(--cx-sans); }
 .clock { color: var(--cx-muted); font: 500 15px var(--cx-sans); font-variant-numeric: tabular-nums; }
 
+.busy { position: relative; }
+.busy::after { content: ""; position: absolute; z-index: 9; inset: auto 16px 0; height: 2px; border-radius: 2px; pointer-events: none; background: linear-gradient(90deg, transparent, var(--cx-accent), transparent) 0 0 / 40% 100% no-repeat color-mix(in srgb, var(--cx-accent) 22%, transparent); }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ghosts { position: relative; min-width: 0; }
+.ghost { box-shadow: none; pointer-events: none; }
+.ghost i { display: block; width: var(--wide); height: 12px; border-radius: 6px; background: var(--cx-tint); }
+
 .t-key { color: var(--cx-accent); font-weight: 600; }
 .t-num, .t-word { color: var(--cx-accent); }
 .t-mark, .t-note, .t-sum, .t-at { color: var(--cx-muted); }
@@ -72,4 +79,13 @@ mark { border-radius: 3px; background: var(--cx-accent-wash); color: inherit; bo
   .choice button, .small { min-height: 40px; font-size: 15px; }
   .editor-in > * { font-size: 16px; line-height: 25px; }
 }
-@media (prefers-reduced-motion: reduce) { .node > .icon { transition: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .busy::after { animation: page-going 1.2s ease-in-out infinite; }
+  .ghost { animation: page-ghost 1.5s var(--turn, 0ms) ease-in-out infinite alternate; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .node > .icon { transition: none; }
+  .busy::after { background: var(--cx-accent); opacity: .7; }
+}
+@keyframes page-going { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+@keyframes page-ghost { from { opacity: 1; } to { opacity: .45; } }

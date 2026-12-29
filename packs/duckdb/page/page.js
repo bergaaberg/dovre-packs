@@ -41,7 +41,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     const button = opener.querySelector("button");
     button.disabled = true;
     let no;
-    try { await call("open", path.value, { onValue: (v) => { no = v?.no; } }); } catch (err) { no ??= err.message; }
+    try { await during(opener, call("open", path.value, { onValue: (v) => { no = v?.no; } })); } catch (err) { no ??= err.message; }
     button.disabled = false;
     if (signal.aborted) return;
     pathSaid.hidden = !no;
@@ -58,10 +58,18 @@ export default function ({ root, call, signal, onChange, motion: given }) {
 
   async function list() {
     let got;
+    const off = later(() => {
+      if (listed || signal.aborted) return;
+      tree.replaceChildren(ghosts("Looking at what's open", "ghost-list", ...shapes(5, "ghost-row", "")));
+      result.replaceChildren(rowGhosts());
+    });
     try { got = await call("list"); } catch (err) {
+      off();
+      if (!signal.aborted && !listed) rest();
       if (!signal.aborted && !listed) tree.replaceChildren(el("p", { class: "problem", role: "alert" }, err.message));
       return;
     }
+    off();
     const before = new Set(all.sources.map((s) => s.id));
     const first = !listed;
     all = got;
@@ -78,7 +86,8 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     if (start) return show(start);
     if (table && !find(table)) { table = undefined; rest(); }
     // Something to look at, without asking for it.
-    if (first && !table && all.sources[0]?.tables.length === 1) show(all.sources[0].tables[0].id);
+    if (first && !table && all.sources[0]?.tables.length === 1) return show(all.sources[0].tables[0].id);
+    if (first) rest();
   }
 
   function drawList(isNew) {
@@ -122,7 +131,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
       onclick: async () => {
         if (!button.sure) { button.sure = true; button.className = "small danger"; button.replaceChildren(s.until ? "Delete copy?" : "Take off?"); return; }
         button.disabled = true;
-        await call("remove", s.id).catch(() => {});
+        await during(button.closest(".source-head"), call("remove", s.id)).catch(() => {});
         if (!signal.aborted) list();
       } }, icon("x"));
     return button;
@@ -182,6 +191,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   const refresh = () => list();
 
   // ── Rows ──
+  const rowGhosts = () => el("div", { class: "panel" }, ghosts("Looking at what's open", "ghost-grid", ...shapes(7, "ghost-line", "", "", "")));
   function rest() {
     result.replaceChildren(el("div", { class: "panel empty" }, icon("table"), el("p", { class: "quiet" }, "Pick a table, or run a query.")));
   }

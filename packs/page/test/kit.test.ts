@@ -5,10 +5,10 @@ import { HOSTILE as H } from "dovre/pack-testing.ts";
 import { pageOf } from "../kit.ts";
 
 type Node = { kind: string; s: string; kids?: [string | number, Node][] };
-type Kit = { jsonNodes(text: string): Node | undefined; changes(node: Node, old?: Node): number; tokens(text: string, lang: string): [string, string][] };
+type Kit = { jsonNodes(text: string): Node | undefined; changes(node: Node, old?: Node): number; tokens(text: string, lang: string): [string, string][]; during<T>(node: object, asked: Promise<T>): Promise<T> };
 const { script, styles } = pageOf(new URL("../../http/dovre2.ts", import.meta.url).href);
 // The page's own script has one export, and nothing in either may touch the page before it's called.
-const kit = await import(`data:text/javascript,${encodeURIComponent(`${script}\nexport { jsonNodes, changes, tokens };`)}`) as Kit & { default: unknown };
+const kit = await import(`data:text/javascript,${encodeURIComponent(`${script}\nexport { jsonNodes, changes, tokens, during };`)}`) as Kit & { default: unknown };
 const nodes = (v: unknown) => kit.jsonNodes(typeof v === "string" ? v : JSON.stringify(v))!;
 
 test("a page is the kit and its own script and styles, as one text each", () => {
@@ -47,6 +47,31 @@ test("what changed is counted by name, and by id in a list where all have one", 
   assert.equal(n([1, 2], [0, 1, 2]), 3, "by place without ids");
   assert.equal(n({ a: 1 }, [1]), 1);
   assert.equal(kit.changes(nodes({ a: 1 })), 1, "nothing to compare with");
+});
+
+test("a wait shows only when it's long, and until the last one asked has its answer, however it goes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const on = new Set<string>(), node = { classList: { add: (c: string) => on.add(c), remove: (c: string) => on.delete(c) } };
+  const ask = () => { const p = Promise.withResolvers<number>(); return { ...p, given: kit.during(node, p.promise) }; };
+  const settled = () => new Promise<void>((r) => setImmediate(r));
+  const quick = ask();
+  t.mock.timers.tick(200);
+  quick.resolve(1);
+  assert.equal(await quick.given, 1);
+  await settled();
+  t.mock.timers.tick(5000);
+  assert.equal(on.size, 0, "a quick answer shows nothing");
+  const old = ask(), late = ask();
+  t.mock.timers.tick(300);
+  assert.ok(on.has("busy"));
+  old.reject(new Error("Stopped"));
+  await assert.rejects(old.given);
+  await settled();
+  assert.ok(on.has("busy"), "the newer one is still out");
+  late.reject(new Error("No"));
+  await assert.rejects(late.given);
+  await settled();
+  assert.equal(on.size, 0);
 });
 
 test("colouring gives back all of the text, whatever it is", () => {

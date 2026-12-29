@@ -58,17 +58,22 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     light.lastChild.textContent = { live: "Live", held: "Held still", wait: "Connecting", lost: "Trying again" }[is];
   }
   /** Listens until the page is left, hidden or held still, or something else is asked for. */
-  async function watch() {
+  async function watch(once) {
     watching?.abort();
-    if (held || document.hidden || signal.aborted) return;
+    // Held still, something else that's asked for is read once.
+    if ((held && !once) || document.hidden || signal.aborted) return;
     const mine = (watching = new AbortController());
+    let heard;
+    during(bar, new Promise((r) => { heard = r; mine.signal.addEventListener("abort", r); }));
     let wait = 1000;
     while (!mine.signal.aborted && !signal.aborted) {
       try {
-        await call("watch", { service, failed, level }, { signal: mine.signal, onValue: (v) => { if (mine.signal.aborted) return; wait = 1000; state("live"); draw(v); } });
+        await call("watch", { service, failed, level }, { signal: mine.signal, onValue: (v) => { if (mine.signal.aborted) return; wait = 1000; heard(); state(held ? "held" : "live"); draw(v); if (held) mine.abort(); } });
       } catch (err) {
         if (mine.signal.aborted || signal.aborted) return;
-        state("lost");
+        heard();
+        if (!held) state("lost");
+        starting.remove();
         if (!now) wide.replaceChildren(el("p", { class: "problem", role: "alert" }, err.message));
       }
       await new Promise((r) => setTimeout(r, wait));
@@ -124,8 +129,8 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     find.setAttribute("aria-label", find.placeholder);
     tools.replaceChildren(...[
       service && el("button", { type: "button", class: "small only", title: "Show every service", onclick: () => { service = undefined; if (tab === "metrics") tab = "traces"; ask(); } }, el("span", {}, service), icon("x")),
-      tab === "traces" && choice({ motion, label: "Which traces", value: failed ? "failed" : "all", options: [{ key: "all", label: "All" }, { key: "failed", label: "Failed" }], onpick: (k) => { failed = k === "failed"; watch(); } }).node,
-      tab === "logs" && choice({ motion, label: "Which logs", value: String(level), options: Object.entries(LEVELS).map(([key, label]) => ({ key, label })), onpick: (k) => { level = Number(k); watch(); } }).node,
+      tab === "traces" && choice({ motion, label: "Which traces", value: failed ? "failed" : "all", options: [{ key: "all", label: "All" }, { key: "failed", label: "Failed" }], onpick: (k) => { failed = k === "failed"; watch(true); } }).node,
+      tab === "logs" && choice({ motion, label: "Which logs", value: String(level), options: Object.entries(LEVELS).map(([key, label]) => ({ key, label })), onpick: (k) => { level = Number(k); watch(true); } }).node,
       find,
     ].filter(Boolean));
   }
@@ -135,9 +140,16 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     list.replaceChildren();
     drawBar();
     if (tab === "metrics") metrics();
-    watch();
+    else {
+      nothing.textContent = "";
+      later(() => { if (tab !== "metrics" && !list.children.length && !nothing.textContent) list.replaceChildren(rowGhosts()); });
+    }
+    watch(true);
   }
 
+  const rowGhosts = () => ghosts("Reading what came in", "", ...shapes(8, "ghost-row", "", "bar-ghost"));
+  /** The page as it will be, for when the first answer takes a while. */
+  const starting = el("div", { class: "starting" });
   const traceRow = (t) => {
     const time = el("span", { class: "time" }, clock(t.start_us / 1000)), name = el("strong", {}), about = el("small", {}), length = el("i", { "aria-hidden": "true" }), took_ = el("span", { class: "took" }), went = el("span", { class: "went" });
     const node = el("button", { type: "button", class: "trace", onclick: () => open(t.trace_id) }, time, el("span", { class: "what" }, name, about), el("span", { class: "length" }, length), took_, went);
@@ -161,6 +173,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     if (!now || tab === "metrics") return;
     const has = (...parts) => !words || parts.some((p) => p && String(p).toLowerCase().includes(words));
     let fresh;
+    list.querySelector(":scope > .ghosts")?.remove();
     const empty = !list.children.length;
     if (tab === "traces") {
       const items = now.traces.filter((t) => has(t.name, t.service, t.err_type, t.http_status, t.trace_id));
@@ -173,10 +186,19 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   }
   async function metrics() {
     const mine = service;
+    const gone = () => signal.aborted || tab !== "metrics" || service !== mine;
     nothing.textContent = "";
+    // Another service's, until this one's are here.
+    drawMetrics = undefined;
     let got;
-    try { got = await call("metrics", mine); } catch (err) { if (!signal.aborted) nothing.textContent = err.message; return; }
-    if (signal.aborted || tab !== "metrics" || service !== mine) return;
+    const off = later(() => { if (!gone()) list.replaceChildren(ghosts("Reading the metrics", "metrics", ...shapes(6, "metric", "", "tall"))); });
+    try { got = await call("metrics", mine); } catch (err) {
+      off();
+      if (!gone()) { list.replaceChildren(); nothing.textContent = err.message; }
+      return;
+    }
+    off();
+    if (gone()) return;
     drawMetrics = () => {
       const items = got.filter((m) => m.name.toLowerCase().includes(words));
       list.replaceChildren(el("div", { class: "metrics" }, ...items.map((m) => el("div", { class: "metric" }, el("strong", {}, m.name), el("b", {}, amount(m.values.findLast((v) => v !== null)), m.unit && el("small", {}, ` ${m.unit}`)), trend(m.values)))));
@@ -192,9 +214,14 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     opened = id;
     for (const n of list.children) if (n.key) n.setAttribute("aria-current", String(n.key === id));
     let got;
-    const slow = setTimeout(() => { detail.hidden = false; detail.replaceChildren(el("div", { class: "panel" }, el("p", { class: "quiet", role: "status" }, "Reading the trace…"))); }, 250);
+    const off = later(() => {
+      if (signal.aborted || opened !== id) return;
+      detail.hidden = false;
+      body.classList.add("two");
+      detail.replaceChildren(el("div", { class: "panel" }, el("div", { class: "panel-head" }, el("h3", {}, "Trace"), el("div", { class: "end" }, el("button", { type: "button", class: "bare", "aria-label": "Close the trace", onclick: close }, icon("x")))), ghosts("Reading the trace", "fall", ...shapes(7, "ghost-span", "", "bar-ghost"))));
+    });
     try { got = await call("trace", id); } catch (err) { got = { problem: err.message }; }
-    clearTimeout(slow);
+    off();
     if (signal.aborted || opened !== id) return;
     detail.hidden = false;
     body.classList.add("two");
@@ -278,6 +305,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   function draw(v) {
     const first = !now;
     now = v;
+    starting.remove();
     const some = v.services.length > 0;
     shell.classList.toggle("none", !some);
     setup(v);
@@ -292,6 +320,11 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   root.append(shell);
   drawBar();
   state("wait");
+  later(() => {
+    if (now || signal.aborted || wide.children.length) return;
+    starting.replaceChildren(ghosts("Reading what came in", "services", ...shapes(4, "service", "", "tall", "")), el("div", { class: "panel listing" }, rowGhosts()));
+    shell.prepend(starting);
+  });
   watch();
   // Something was pressed around this, such as a new token.
   onChange(() => { if (!held) watch(); });
