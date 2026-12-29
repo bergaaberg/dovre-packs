@@ -5,10 +5,10 @@ import { HOSTILE as H } from "dovre/pack-testing.ts";
 import { pageOf } from "../kit.ts";
 
 type Node = { kind: string; s: string; kids?: [string | number, Node][] };
-type Kit = { jsonNodes(text: string): Node | undefined; changes(node: Node, old?: Node): number; tokens(text: string, lang: string): [string, string][]; during<T>(node: object, asked: Promise<T>): Promise<T> };
+type Kit = { jsonNodes(text: string): Node | undefined; changes(node: Node, old?: Node): number; tokens(text: string, lang: string): [string, string][]; namesIn(node: Node, max?: number): string[][]; during<T>(node: object, asked: Promise<T>): Promise<T> };
 const { script, styles } = pageOf(new URL("../../http/dovre2.ts", import.meta.url).href);
 // The page's own script has one export, and nothing in either may touch the page before it's called.
-const kit = await import(`data:text/javascript,${encodeURIComponent(`${script}\nexport { jsonNodes, changes, tokens, during };`)}`) as Kit & { default: unknown };
+const kit = await import(`data:text/javascript,${encodeURIComponent(`${script}\nexport { jsonNodes, changes, tokens, during, namesIn };`)}`) as Kit & { default: unknown };
 const nodes = (v: unknown) => kit.jsonNodes(typeof v === "string" ? v : JSON.stringify(v))!;
 
 test("a page is the kit and its own script and styles, as one text each", () => {
@@ -47,6 +47,12 @@ test("what changed is counted by name, and by id in a list where all have one", 
   assert.equal(n([1, 2], [0, 1, 2]), 3, "by place without ids");
   assert.equal(n({ a: 1 }, [1]), 1);
   assert.equal(kit.changes(nodes({ a: 1 })), 1, "nothing to compare with");
+});
+
+test("an answer's names come once each with what they're in, and never a value", () => {
+  assert.deepEqual(kit.namesIn(nodes({ id: 1, customer: { id: 2, name: "Private" }, lines: [{ id: 3 }, { id: 4 }], tagIds: [5, 6], none: {}, [H]: H })), [["id"], ["id", "customer"], ["name", "customer"], ["id", "lines"], ["tagIds"], [H]]);
+  assert.deepEqual(kit.namesIn(nodes([{ id: 1 }, { id: 2 }])), [["id"]]);
+  assert.equal(kit.namesIn(nodes(Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`n${i}`, i]))), 300).length, 300);
 });
 
 test("a wait shows only when it's long, and until the last one asked has its answer, however it goes", async (t) => {

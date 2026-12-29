@@ -7,6 +7,8 @@
  * That one wins over a file in the checkout, which may be old. It's read on the source's schedule, never
  * while a page is drawn, and one that fails says so and keeps what it had.
  *
+ * An id in an answer leads to the requests that take it (follow.ts), by its name: the page never says the value.
+ *
  * What it knows is in found.ts, and what goes on the wire in wire.ts. The page is a script of its own
  * (page/), through the contract's `app`. The page says which request and what was typed; the address
  * is worked out here, from the description, so a page can't send one anywhere else. A pasted URL is
@@ -16,6 +18,7 @@
  */
 import { definePack, source } from "dovre/canary/sdk.ts";
 import { pageOf } from "../page/kit.ts";
+import { fieldsFrom, follow, type Takes } from "./follow.ts";
 import { type Api, findApis, type Given, opOf, search, withGiven } from "./found.ts";
 import { fromCurl, fullUrl, headerLines, MAX_BODY_IN, MAX_HEADERS, MAX_URL, METHODS, sentBody, sentHeaders } from "./model.ts";
 import { specDoc, specOps } from "./openapi.ts";
@@ -311,6 +314,13 @@ export function createHttpPack2(o: HttpOptions) {
           run: async (_ctx, input) => search(await known(), str(input, 1000) ?? "", HITS),
         },
         open: { about: "Fill in a request from its description, or from a pasted URL or curl", run: (_ctx, input) => open(input) },
+        follow: {
+          about: "Find the requests that take a value from an answer, by its name",
+          run: async (_ctx, input): Promise<Takes[][]> => {
+            const fields = isObj(input) ? fieldsFrom(input.fields) : undefined;
+            return fields ? follow(await known(), str((input as { id?: unknown }).id, 1000), fields) : [];
+          },
+        },
         get: {
           about: "Send a GET or HEAD request",
           run: (ctx, input, { signal }) => go(input, (m) => SAFE.has(m), signal, ctx.now),

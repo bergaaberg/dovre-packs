@@ -36,6 +36,11 @@
 .api-card.ghost .thin { width: calc(var(--wide) * .6); height: 9px; }
 .finder.busy::after { inset-inline: 24px; bottom: -6px; }
 
+.lead-list { display: grid; justify-items: start; gap: 2px; margin: 4px 0 8px 18px; }
+.lead-list button { gap: 10px; min-height: 30px; padding: 2px 12px; background: var(--cx-fill); font: 400 13px var(--cx-mono); text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.lead-list button:hover { background: var(--cx-tint); }
+.lead-list .verb { min-width: 0; }
+
 .work { display: grid; gap: 16px; align-items: start; }
 .work > * { min-width: 0; }
 .ask .panel, .result .panel { display: grid; gap: 18px; padding: 16px; }

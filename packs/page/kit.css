@@ -69,6 +69,7 @@ mark { border-radius: 3px; background: var(--cx-accent-wash); color: inherit; bo
 .node > .t-str, .node > .t-num { min-width: 0; }
 .node.fresh { background: var(--cx-accent-wash); }
 .node.gone { color: var(--cx-muted); text-decoration: line-through; cursor: default; }
+.leads { min-height: 20px; padding: 0 8px; border-radius: 999px; background: var(--cx-accent-wash); color: var(--cx-accent); font: 500 12px/1.5 var(--cx-sans); }
 .was { color: var(--cx-muted); font: 400 12px var(--cx-sans); }
 .was.dot { align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--cx-accent); }
 .tree .small { margin: 4px 0 4px 18px; }
