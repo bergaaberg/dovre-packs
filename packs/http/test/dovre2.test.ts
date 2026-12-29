@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import { recentActions, startPacks } from "dovre/canary/sdk-testing.ts";
 import { HOSTILE as H } from "dovre/pack-testing.ts";
-import { createHttpPack2, isPasted, type Opened, type Outcome } from "../dovre2.ts";
+import { createHttpPack2, isPasted, type Listed, type Opened, type Outcome } from "../dovre2.ts";
 import { addressesOf, findApis, prefixOf, search } from "../found.ts";
 import { createSend, loopback, MAX_ANSWER, pretty, type Request, type Send } from "../wire.ts";
 
@@ -200,13 +200,28 @@ test("find takes words in any order, and has the ones in a path first", async (t
   assert.equal(search(await findApis(d.dir, {}), "orders", 2).more, 2 + 1 + 1);
 });
 
+test("the page lists the APIs there are, and looking again asks for the descriptions once more", async (t) => {
+  const d = await start(t, { descriptions: { "orders-api": AT }, onTest: () => answer("", { status: 503 }) });
+  const listed = (await d.call<Listed[]>("apis", null)).said;
+  assert.deepEqual(listed.map((a) => [a.name, a.count, a.local, a.test, Boolean(a.problem)]), [["broken-api", 0, false, false, true], ["orders-api", 6, true, true, true]]);
+  assert.ok(!JSON.stringify(listed).includes(SECRET));
+  assert.equal((await d.call("look", null)).error, undefined);
+  assert.equal(d.toTest.length, 2);
+});
+
+test("a body that can be left out still starts from what it holds, not from null", async (t) => {
+  const schema = { oneOf: [{ type: "null" }, { type: "object", properties: { age: { type: ["null", "integer"] } } }] };
+  const d = await start(t, { spec: { openapi: "3.1.0", paths: { "/user": { post: { requestBody: { content: { "application/json": { schema } } } } } } } });
+  assert.deepEqual(JSON.parse((await d.open({ id: "POST /user orders-api" })).body!.text), { age: 0 });
+});
+
 test("a request comes with its gaps, what it can be asked, and a body to start from", async (t) => {
   const d = await start(t);
   const one = await d.open({ id: ONE });
   assert.deepEqual([one.method, one.path, one.at], ["GET", "/orders/{orderId}", { local: `${d.origin}/v2`, test: "https://orders.test.example.com/v2" }]);
   assert.deepEqual(one.gaps.map((g) => g.name), ["orderId"]);
   assert.equal(one.headers, "X-Trace: ");
-  assert.match(one.notes.join(), /asks for a sign-in/);
+  assert.equal(one.signIn, true);
   assert.equal(one.body, undefined);
   assert.deepEqual((await d.open({ id: "GET /orders orders-api" })).query.map((q) => [q.name, q.required]), [["status", false], ["limit", true]]);
   assert.deepEqual(JSON.parse((await d.open({ id: REFUND })).body!.text), { reason: "damaged", amount: 1249 });

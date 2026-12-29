@@ -237,6 +237,28 @@ export async function readTrace(db: D1, traceId: string): Promise<TraceSpan[]> {
   return results;
 }
 
+/** A trace in a list: its first span, and how many it has and how many failed. */
+export type TraceSum = { trace_id: string; service: string; name: string; start_us: number; dur_us: number; spans: number; errors: number; http_status: number | null; err_type: string | null };
+
+/** The latest traces, newest first. `failed`: only those with a span that did. */
+export async function readTraces(db: D1, f: { service?: string; failed?: boolean }, limit = 60): Promise<TraceSum[]> {
+  // The newest spans only, so a full table isn't grouped each time something comes in.
+  const from = "SELECT trace_id, MAX(start_us) AS seen FROM (SELECT trace_id, start_us FROM otel_sink_spans WHERE 1 = 1";
+  const { results: ids } = await db
+    .prepare(`${from}${f.failed ? " AND err = 1" : ""}${f.service ? " AND service = ?" : ""} ORDER BY start_us DESC LIMIT 4000) GROUP BY trace_id ORDER BY seen DESC LIMIT ?`)
+    .bind(...(f.service ? [f.service] : []), limit).all<{ trace_id: string }>();
+  const out: TraceSum[] = [];
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90).map((x) => x.trace_id);
+    const { results } = await db
+      .prepare(`SELECT t.*, r.service, r.name, r.http_status FROM (SELECT trace_id, MIN(start_us) AS start_us, MAX(start_us + dur_us) - MIN(start_us) AS dur_us, COUNT(*) AS spans, SUM(err) AS errors, MAX(err_type) AS err_type FROM otel_sink_spans WHERE trace_id IN (${part.map(() => "?").join(", ")}) GROUP BY trace_id) t
+          JOIN otel_sink_spans r ON r.rowid = (SELECT rowid FROM otel_sink_spans f WHERE f.trace_id = t.trace_id ORDER BY f.start_us, f.parent_id LIMIT 1)`)
+      .bind(...part).all<TraceSum>();
+    out.push(...results);
+  }
+  return out.sort((a, b) => b.start_us - a.start_us);
+}
+
 export type LogEntry = LogRow & { id: number; source: string };
 export type LogFilter = { service?: string; minSeverity?: number; trace?: string };
 

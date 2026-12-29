@@ -1,5 +1,12 @@
 # http
 
+## 1.5.0 — 2026-12-29
+
+- On Dovre 2.0, a new look and more to work with. Your APIs are listed before you search. The body is a code field with colours that says which line isn't valid JSON, and headers are rows: paste several lines and each gets its own. Headers you typed follow along to the next request to the same API, and to no other.
+- An answer is a tree to fold, search and copy from, with long numbers as they were written. Send the same request again and it marks what changed since last time. While you wait it says for how long, and how long it took last time.
+- A body whose description allows null first is filled in from what comes after it, where it used to be just `null`.
+- Needs a core `dovre-2.0` with `covers` and `motion` for a pack's own page. The 1.x pack is unchanged.
+
 ## 1.4.0 — 2026-12-29
 
 - On Dovre 2.0, an API's own description can be read from test or this machine: `descriptions` has the address by checkout. It wins over the file in the checkout, and is asked for once an hour and on Look again. One that can't be read says so, and keeps the one from before, or the file when there never was one.

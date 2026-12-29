@@ -3,7 +3,9 @@
  * inside, and run one read-only query at a time. What's open is in opened.ts; reading the files and
  * shutting DuckDB in are the 1.x pack's (files.ts, data.ts).
  *
- * Rows are read when a record is opened and go to that answer only: never kept, logged, searchable or
+ * Its page is a script of its own (page/), through the contract's `app`, with the blocks for Terminal.
+ *
+ * Rows are read when a record is opened, or the page asks, and go to that answer only: never kept, logged, searchable or
  * given to a model. What's kept, in memory, is table and column names and the last queries' text. A
  * query's page asks DuckDB again each time it's drawn, as Dovre does when something else changes.
  *
@@ -19,6 +21,7 @@ import { DUCKDB_SCHEMA_SQL } from "./schema.ts";
 import { definePack, details, type LeafBlock, type PackContext, type PackUi, source } from "dovre/canary/sdk.ts";
 import { ACCEPT, createOpened, KEEP_DAYS, MAX_BYTES, type Open } from "./opened.ts";
 import { createSqlite, type SqliteRunner } from "./sqlite.ts";
+import { pageOf } from "../page/kit.ts";
 
 type File = Extract<Opened, { type: "file" }>;
 type Table = { id: string; name: string; from: string; cols: [string, string][]; size?: number; file?: string };
@@ -28,6 +31,19 @@ type Shown = Pick<Open, "id" | "label" | "path" | "until" | "sqlite"> & { kind: 
 type Seen = { sources: Shown[]; asked: Asked[] };
 type Answer = { rows: Rows; error?: undefined } | { rows?: undefined; error: string; by?: "DuckDB" | "SQLite" };
 type Opening = { answer: Answer; look?: Look } | undefined;
+/** What its page lists: everything open, by name. `sql` is what a query calls a table. */
+export type Listing = {
+  sources: { id: string; label: string; kind: string; path?: string; until?: number; engine: string; stale: boolean; error?: string; more: boolean; tables: { id: string; name: string; sql: string; cols: [string, string][]; size?: number }[] }[];
+  asked: { source: string; label: string; sql: string; at: number }[];
+  accept: readonly string[];
+  /** The table to start on: something was dropped or opened just now. */
+  landed?: string;
+};
+/** Rows as its page gets them: every value as text, NULL as null. */
+export type Given = { error: string; by?: string } | {
+  columns: string[]; rows: (string | null)[][]; more: boolean; ms: number;
+  about?: { name: string; type: string; nulls?: string; lo?: string; hi?: string }[]; facts?: [string, string][];
+};
 
 const EVERY_MS = 5 * 60_000;
 /** Under the ten seconds an opened record may take, so DuckDB is stopped and not left running. */
@@ -57,6 +73,9 @@ const kindOf = (t: Open) => (t.isDir ? "Folder" : t.file ? "File" : t.sqlite ? "
 const engine = (t: Pick<Open, "sqlite">) => (t.sqlite ? "SQLite" : "DuckDB");
 /** A file is one table, so that's its page: another for the file around it would say nothing more. */
 const single = (x: Shown) => x.kind === "File" && x.tables.length === 1;
+/** The name a query knows it by: a folder's and a file's are views, named after the file. */
+const inSql = (t: Table) => (t.file === undefined ? t.from : ident(t.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_")));
+const text = (v: unknown) => (v == null ? undefined : String(v));
 const mainRecord = (x: Shown) => (single(x) ? x.tables[0]!.id : sourceRecord(x.id));
 
 /**
@@ -84,24 +103,27 @@ export const saying = (run: DuckDbRunner): DuckDbRunner => async (args, o) => {
 
 export function createDuckDbPack2(o: { run: DuckDbRunner; sqlite: SqliteRunner; dir: string }) {
   const run = saying(o.run);
+  const isId = (v: unknown): v is string => typeof v === "string" && v.length <= 100;
   const opened = createOpened({ dir: o.dir });
   const kept = new Map<string, Read>();
-  const sqlite = (ctx: PackContext) => createSqlite({ run: o.sqlite, timeoutMs: QUERY_MS, now: ctx.now });
+  const sqlite = (ctx: PackContext, signal?: AbortSignal) => createSqlite({ run: (ask, ms) => o.sqlite(ask, ms, signal), timeoutMs: QUERY_MS, now: ctx.now });
   /** One query in the source's own SQL: `n` rows and one, to tell that there are more. */
-  const query = (ctx: PackContext, data: DuckDbData, t: Open, sql: string, n: number) =>
-    answer(t, t.sqlite ? sqlite(ctx).query(t.path, sql, n + 1) : data.query(t.id, asText(sql, n), n + 1), n);
+  const query = (ctx: PackContext, data: DuckDbData, t: Open, sql: string, n: number, signal?: AbortSignal) =>
+    answer(t, t.sqlite ? sqlite(ctx, signal).query(t.path, sql, n + 1) : data.query(t.id, asText(sql, n), n + 1), n);
   let asked: Asked[] = [];
+  let landed: string | undefined;
 
-  const here = async (ctx: PackContext): Promise<{ sources: Open[]; data: DuckDbData }> => {
+  const here = async (ctx: PackContext, signal?: AbortSignal): Promise<{ sources: Open[]; data: DuckDbData }> => {
     const sources = await opened.list(ctx.kv, ctx.now());
     for (const id of kept.keys()) if (!sources.some((s) => s.id === id)) kept.delete(id);
-    return { sources, data: createDuckDbData({ sources, run, now: ctx.now }) };
+    return { sources, data: createDuckDbData({ sources, run: signal ? (args, how) => run(args, { ...how, signal }) : run, now: ctx.now }) };
   };
   /** Where to go once something is open: a file's first rows, or what's in a folder or database. */
   const openedNow = async (ctx: PackContext, id: string) => {
     kept.delete(id);
     const t = (await here(ctx)).sources.find((s) => s.id === id);
     const file = t?.file && open(t, "");
+    landed = t && file && file.type === "file" ? fileTable(t, file, nameOf(t)).id : id;
     return { ok: true, message: "Opened.", next: `packs duckdb show ${t && file && file.type === "file" ? fileTable(t, file, nameOf(t)).id : sourceRecord(id)}` };
   };
   const nameOf = (t: DuckDbTarget) => t.path.split(/[\\/]/).pop()!;
@@ -171,6 +193,26 @@ export function createDuckDbPack2(o: { run: DuckDbRunner; sqlite: SqliteRunner; 
     }
   };
 
+  /** What a table's page has: its first rows, and what a file says about itself. */
+  async function opening(ctx: PackContext, id: string, signal?: AbortSignal): Promise<Opening> {
+    const { sources, data } = await here(ctx, signal);
+    for (const t of sources) {
+      const table = kept.get(t.id)?.tables.find((x) => x.id === id);
+      if (!table) continue;
+      const first = `SELECT * FROM ${table.from}`;
+      if (table.file === undefined) return { answer: await query(ctx, data, t, first, FIRST, signal) };
+      // Opened again, so a file that was swapped for a link out of its folder is refused.
+      const file = open(t, table.file);
+      if (file?.type !== "file") return { answer: { error: "The file isn't there any more." } };
+      const [seen, got] = await Promise.all([look(data, t.id, file, { size: 1, page: 0 }), answer(t, data.scan(t.id, asText(first, FIRST), FIRST + 1), FIRST)]);
+      return { answer: got, look: seen };
+    }
+    return undefined;
+  }
+  const given = (a: Answer): Given => (a.error !== undefined
+    ? { error: a.error, ...(a.by ? { by: a.by } : {}) }
+    : { columns: a.rows.columns, rows: a.rows.rows.map((r) => a.rows.columns.map((c) => text(r[c]) ?? null)), more: a.rows.capped, ms: a.rows.ms });
+
   /** Rows as tables of ten columns, side by side being more than a page takes. */
   const rowTables = (ui: PackUi, title: string, r: Rows): (LeafBlock | false)[] => {
     const cols = r.columns.slice(0, MAX_COLS);
@@ -200,24 +242,11 @@ export function createDuckDbPack2(o: { run: DuckDbRunner; sqlite: SqliteRunner; 
 
     details: details({
       load: async (ctx, { id }): Promise<Opening> => {
-        const { sources, data } = await here(ctx);
         const q = asked.find((x) => x.id === id);
-        if (q) {
-          const t = sources.find((s) => s.id === q.t);
-          return { answer: t ? await query(ctx, data, t, q.sql, ROWS) : { error: "What it asked isn't open any more." } };
-        }
-        for (const t of sources) {
-          const table = kept.get(t.id)?.tables.find((x) => x.id === id);
-          if (!table) continue;
-          const first = `SELECT * FROM ${table.from}`;
-          if (table.file === undefined) return { answer: await query(ctx, data, t, first, FIRST) };
-          // Opened again, so a file that was swapped for a link out of its folder is refused.
-          const file = open(t, table.file);
-          if (file?.type !== "file") return { answer: { error: "The file isn't there any more." } };
-          const [seen, got] = await Promise.all([look(data, t.id, file, { size: 1, page: 0 }), answer(t, data.scan(t.id, asText(first, FIRST), FIRST + 1), FIRST)]);
-          return { answer: got, look: seen };
-        }
-        return undefined;
+        if (!q) return opening(ctx, id);
+        const { sources, data } = await here(ctx);
+        const t = sources.find((s) => s.id === q.t);
+        return { answer: t ? await query(ctx, data, t, q.sql, ROWS) : { error: "What it asked isn't open any more." } };
       },
       show({ data, id, ui }) {
         if (!data) return {};
@@ -257,7 +286,90 @@ export function createDuckDbPack2(o: { run: DuckDbRunner; sqlite: SqliteRunner; 
       maxBytes: MAX_BYTES,
       take: async (ctx, { name, body }) => {
         const r = await opened.take(name, body, ctx.now());
-        return "no" in r ? { ok: false, message: r.no } : openedNow(ctx, r.id);
+        if ("no" in r) return { ok: false, message: r.no };
+        // Back to the page it was dropped on, which starts on it.
+        return { ...(await openedNow(ctx, r.id)), next: "packs duckdb" };
+      },
+    },
+
+    app: {
+      ...pageOf(import.meta.url),
+      covers: "page",
+      calls: {
+        list: {
+          about: "List what's open, by name",
+          run: async (ctx): Promise<Listing> => {
+            const s = await read(ctx);
+            const start = landed;
+            landed = undefined;
+            return {
+              sources: s.sources.map((x) => ({
+                id: x.id, label: x.label, kind: x.kind, engine: engine(x), more: x.more, stale: x.until !== undefined && x.sqlite === "wal",
+                ...(x.until ? { until: x.until } : { path: x.path }), ...(x.error ? { error: x.error } : {}),
+                tables: x.tables.map((t) => ({ id: t.id, name: t.name, sql: inSql(t), cols: t.cols, ...(t.size === undefined ? {} : { size: t.size }) })),
+              })),
+              asked: s.asked.map((q) => ({ source: q.t, label: q.label, sql: q.sql, at: q.at })),
+              accept: ACCEPT,
+              ...(start ? { landed: start } : {}),
+            };
+          },
+        },
+        table: {
+          about: "Read a table's first rows and columns",
+          run: async (ctx, input, { signal }): Promise<Given> => {
+            const got = isId(input) ? await opening(ctx, input, signal) : undefined;
+            if (!got) return { error: "That isn't open any more." };
+            const rows = given(got.answer);
+            if ("error" in rows || !got.look) return rows;
+            const leaves = new Map(got.look.leaves?.map((x) => [x.col, x]));
+            const f = got.look.facts;
+            return {
+              ...rows,
+              about: got.look.columns.map((c) => { const l = leaves.get(c.name); return { name: c.name, type: c.type, nulls: text(l?.nulls), lo: text(l?.lo), hi: text(l?.hi) }; }),
+              facts: [...(f?.rows === undefined ? [] : [["Rows", String(f.rows)] as [string, string]]), ...(f?.createdBy ? [["Written by", String(f.createdBy)] as [string, string]] : [])],
+            };
+          },
+        },
+        run: {
+          about: "Run one read-only query",
+          run: async (ctx, input, { signal }): Promise<Given> => {
+            const { source: from, sql } = (input ?? {}) as { source?: unknown; sql?: unknown };
+            const { sources, data } = await here(ctx, signal);
+            const t = sources.find((s) => s.id === from);
+            if (!t) return { error: "That isn't open any more." };
+            if (typeof sql !== "string" || sql.length > MAX_SQL) return { error: "The query is too long." };
+            const q = queryOk(sql);
+            if ("no" in q) return { error: q.no };
+            // Run again unchanged, it moves to the front.
+            asked = [{ id: `q-${randomUUID().slice(0, 13)}`, t: t.id, label: t.label, sql: q.sql, at: ctx.now() }, ...asked.filter((x) => x.t !== t.id || x.sql !== q.sql)].slice(0, KEEP);
+            return given(await query(ctx, data, t, q.sql, ROWS, signal));
+          },
+        },
+        open: {
+          about: "Open a file or folder where it is",
+          writes: true,
+          async *run(ctx, input) {
+            const r = await opened.open(ctx.kv, typeof input === "string" ? input.slice(0, 4000) : "");
+            if ("no" in r) {
+              yield { no: r.no };
+              // For Dovre's list of writes, which would say it was opened.
+              throw new Error("It wasn't opened.");
+            }
+            await openedNow(ctx, r.id);
+            yield {};
+          },
+        },
+        remove: {
+          about: "Delete a dropped copy, or forget a path",
+          writes: true,
+          run: async (ctx, input) => {
+            const t = (await here(ctx)).sources.find((s) => s.id === input);
+            if (t) await opened.remove(ctx.kv, t);
+            asked = asked.filter((q) => q.t !== input);
+          },
+        },
+        look: { about: "Look for tables and files again", writes: true, run: () => { kept.clear(); } },
+        forget: { about: "Forget the queries asked since Dovre started", writes: true, run: () => { asked = []; } },
       },
     },
 
@@ -321,8 +433,6 @@ export function createDuckDbPack2(o: { run: DuckDbRunner; sqlite: SqliteRunner; 
       const byId = new Map(s.sources.map((x) => [x.id, x]));
       const ask = (x: Shown, sql: string, label = "Run a query") =>
         ui.act("query", { label, question: `Run this in ${x.label}? It can only read.`, target: { source: x.id }, fields: [ui.field.area("sql", { label: x.sqlite ? "SQL, as SQLite writes it" : "SQL", required: true, max: MAX_SQL, value: sql })] });
-      /** The name a query knows it by: a folder's and a file's are views, named after the file. */
-      const inSql = (t: Table) => (t.file === undefined ? t.from : ident(t.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_")));
       const remove = (x: Shown) =>
         ui.act("remove", { label: x.until ? "Delete this copy" : "Take off the list", question: x.until ? "Delete Dovre's copy? The file you dropped stays where it was." : "Take it off the list? What's there isn't touched.", target: { source: x.id } });
       const where = (x: Shown) => (x.until ? { label: "Kept until", value: `${new Date(x.until).toISOString().slice(0, 10)}, a copy of what you dropped` } : { label: "Where", value: x.path, mono: true });

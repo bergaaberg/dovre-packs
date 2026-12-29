@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { defaultRunner, type DuckDbRunner } from "../data.ts";
 import { startPacks } from "dovre/canary/sdk-testing.ts";
-import { createDuckDbPack2, queryOk } from "../dovre2.ts";
+import { createDuckDbPack2, type Given, type Listing, queryOk } from "../dovre2.ts";
 import { cleanName, MAX_BYTES } from "../opened.ts";
 import { type SqliteRunner, sqliteRunner } from "../sqlite.ts";
 
@@ -79,22 +79,24 @@ test("a dropped file opens on its first rows; dropped again it's replaced, and d
   const t = await start([]);
   const csv = await t.drop("duckdb", "Sales 2026.csv", "a,b\n1,<b>x</b>\n");
   assert.ok(csv!.ok, csv!.message);
-  const at = csv!.to.get("q")!;
-  assert.equal(t.view(at).title, "Sales 2026.csv");
+  assert.equal(csv!.to.get("q"), HOME, "back to the page, which starts on it");
+  const at = t.record(/^Sales 2026\.csv$/).command;
   const page = await t.page(at);
   assert.ok(page.includes("First 1 row") && page.includes("Kept until") && page.includes("2027-01-05"));
   assert.doesNotMatch(page, /<b>x/);
   const asked = await t.press(at, "query", { sql: "SELECT a + 41 AS n FROM sales_2026" });
   assert.ok((await t.page(asked.get("q")!)).includes("42"));
 
-  assert.equal((await t.drop("duckdb", "Sales 2026.csv", "a\n1\n2\n"))!.to.get("q"), at);
+  assert.ok((await t.drop("duckdb", "Sales 2026.csv", "a\n1\n2\n"))!.ok);
+  assert.equal(t.record(/^Sales 2026\.csv$/).command, at);
   assert.ok((await t.page(at)).includes("First 2 rows"));
   assert.equal(t.view().summary, "1 open, 1 table");
 
   const shop = await t.drop("duckdb", "shop.db", new Uint8Array(readFileSync(join(dir, "shop.duckdb"))));
   assert.ok(shop!.ok, shop!.message);
-  assert.match(t.says(shop!.to.get("q")!), /orders/);
-  assert.equal((await t.press(shop!.to.get("q")!, "remove")).get("act"), "ok");
+  const db = t.record(/^shop\.db$/).command;
+  assert.match(t.says(db), /orders/);
+  assert.equal((await t.press(db, "remove")).get("act"), "ok");
   assert.deepEqual(readdirSync(t.drops), ["Sales 2026.csv"]);
   assert.ok(existsSync(join(dir, "shop.duckdb")));
 });
@@ -174,6 +176,63 @@ test("a query answers on a page of its own; its rows are nowhere else", real, as
   assert.equal((await t.press(HOME, "forget")).get("act"), "ok");
   assert.doesNotMatch(t.says(), /customer 77/);
   assert.equal(t.view(r.command), undefined);
+});
+
+test("its page: what's open by name, a table's first rows and columns, and a query, with the rows nowhere else", real, async () => {
+  const t = await start();
+  const call = async <T>(name: string, input: unknown = null) => { const r = await t.call("duckdb", name, input); return { said: r!.values.at(-1) as T, error: r!.error }; };
+  const list = async () => (await call<Listing>("list")).said;
+  const open = await list();
+  assert.deepEqual(open.sources.map((s) => [s.label, s.kind, s.engine, s.tables.length]), [["shop.duckdb", "Database", "DuckDB", 4], ["in", "Folder", "DuckDB", 2]]);
+  const table = (name: string) => open.sources.flatMap((s) => s.tables).find((x) => x.name === name)!;
+  assert.deepEqual([table("five.parquet").sql, table("old.orders").sql], ['"five"', '"old"."orders"']);
+
+  const orders = (await call<Given>("table", table("orders").id)).said as Exclude<Given, { error: string }>;
+  assert.deepEqual([orders.columns, orders.rows.length, orders.more, orders.rows[0]], [["id", "who", "amount"], 50, true, ["9007199254740993", "customer 0", "0.00"]]);
+  const five = (await call<Given>("table", table("five.parquet").id)).said as typeof orders;
+  assert.deepEqual([five.about!.map((c) => c.name), five.about![0]!.hi, five.facts![0]], [["n", "t"], "4", ["Rows", "5"]]);
+  assert.deepEqual(((await call<Given>("table", table("rough").id)).said as typeof orders).rows, [["<img src=x onerror=alert(1)>", null]]);
+
+  const source = open.sources[0]!.id;
+  const run = async (sql: unknown, from: unknown = source) => (await call<Given>("run", { source: from, sql })).said as Record<string, any>;
+  assert.deepEqual((await run("SELECT id FROM orders WHERE who = 'customer 77'")).rows, [["9007199254741070"]]);
+  assert.equal((await run("SELECT a.id FROM orders a, orders b")).rows.length, 200);
+  await run("SELECT id FROM orders WHERE who = 'customer 77'");
+  assert.deepEqual((await list()).asked.map((q) => q.sql.slice(0, 12)), ["SELECT id FR", "SELECT a.id "], "asked again, it moves to the front");
+  assert.match((await run("SELECT nope FROM orders")).error, /nope/);
+  const ran = t.ran.length;
+  for (const [sql, from, why] of [["DROP TABLE orders", source, /Only one SELECT/], ["SELECT 1", "nope", /isn't open/], [1, source, /too long/], ["x".repeat(1e6), source, /too long/]] as const) assert.match((await run(sql, from)).error, why);
+  for (const input of [null, 1, {}, "t-nope"]) assert.ok("error" in (await call<Given>("table", input)).said);
+  assert.equal(t.ran.length, ran, "DuckDB never saw those");
+
+  await t.host.refresh();
+  const kept = JSON.stringify([[...t.host.current().values()], (await t.db.prepare("SELECT * FROM actions").all()).results, t.lines]);
+  assert.ok(!kept.includes("9007199254741070"));
+
+  assert.deepEqual([(await call<{ no?: string }>("open", join(dir, "gone.csv"))).error !== undefined, (await call("open", join(dir, "in", "small.csv"))).error], [true, undefined]);
+  const more = await list();
+  assert.equal(more.sources.flatMap((s) => s.tables).find((x) => x.id === more.landed)!.name, "small.csv");
+  assert.equal((await list()).landed, undefined, "only once");
+  await call("remove", more.sources.find((s) => s.label.startsWith("small"))!.id);
+  await call("forget");
+  assert.deepEqual([(await list()).sources.length, (await list()).asked], [2, []]);
+  assert.ok(existsSync(join(dir, "in", "small.csv")));
+});
+
+test("a query that's stopped on the page stops DuckDB too", async () => {
+  writeFileSync(join(dir, "y.duckdb"), "12345678DUCK and more");
+  let stopped = false;
+  const t = await start([join(dir, "y.duckdb")], (_args, o) => (/slow/.test(o?.input ?? "")
+    ? new Promise((done) => o!.signal!.addEventListener("abort", () => { stopped = true; done({ stdout: "", stderr: "", code: 1 }); }))
+    : Promise.resolve({ stdout: "[]", stderr: "", code: 0 })));
+  const stop = new AbortController();
+  const { sources } = (await t.call("duckdb", "list", null))!.values[0] as Listing;
+  // Never answered: the page is gone.
+  void t.call("duckdb", "run", { source: sources[0]!.id, sql: "SELECT 'slow'" }, { signal: stop.signal }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  for (let i = 0; i < 100 && !stopped; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(stopped);
 });
 
 test("many rows and columns are cut, and it says so", real, async () => {
@@ -297,7 +356,7 @@ test("a SQLite file opens dropped or by path, whatever it's called: its tables, 
   for (const name of ["app.db", "app.sqlite", "app.sqlite3"]) {
     const d = await t.drop("duckdb", name, new Uint8Array(readFileSync(path)));
     assert.ok(d!.ok, d!.message);
-    assert.match(t.says(d!.to.get("q")!), /SQLite database.*people/);
+    assert.match(t.says(t.record(new RegExp(`^${name}( \\(dropped\\))?$`)).command), /SQLite database.*people/);
   }
   assert.equal(t.ran.length, 0, "DuckDB was never asked");
 });
@@ -332,7 +391,8 @@ test("a SQLite file in WAL mode: nothing is left beside it, and a running app's 
   const copy = join(dir, "copied.db");
   copyFileSync(path, copy);
   const d = await t.drop("duckdb", "copied.db", new Uint8Array(readFileSync(copy)));
-  assert.match(t.says(d!.to.get("q")!), /May miss the newest/);
+  assert.ok(d!.ok);
+  assert.match(t.says(t.record(/^copied\.db$/).command), /May miss the newest/);
   assert.ok(!t.says(t.record(/^app\.db$/).command).includes("May miss"));
   app.close();
 });

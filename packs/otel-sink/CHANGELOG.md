@@ -1,5 +1,10 @@
 # otel-sink
 
+## 1.4.0 — 2026-12-29
+
+- On Dovre 2.0, it has a page of its own that follows along as things come in: services with a day of requests by hour, their traces and logs, and a week of each metric. A trace opens beside the list as a waterfall, on the span that failed deepest. Hold it still when it moves too fast.
+- Needs a core `dovre-2.0` with `covers` and `motion` for a pack's own page. The 1.x pack is unchanged.
+
 ## 1.3.0 — 2026-12-29
 
 - Runs on Dovre 2.0 too: `createOtelSinkPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Apps send to `/ingest/otel-sink` with a token made on its page. Local only. Not there yet: a service's repo (`OTEL_SINK_SERVICES`), Investigate, and the version on Deploys. The 1.x pack is unchanged.
