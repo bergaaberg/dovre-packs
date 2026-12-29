@@ -3,6 +3,10 @@
  * what's missing, and send it to this machine or to test. A new one, not the 1.x pack's: it shares only
  * the reading of OpenAPI (openapi.ts) and curl (model.ts).
  *
+ * An instance can say where an API gives its own description (`descriptions`), on test or this machine.
+ * That one wins over a file in the checkout, which may be old. It's read on the source's schedule, never
+ * while a page is drawn, and one that fails says so and keeps what it had.
+ *
  * What it knows is in found.ts, and what goes on the wire in wire.ts. The page is a script of its own
  * (page/), through the contract's `app`. The page says which request and what was typed; the address
  * is worked out here, from the description, so a page can't send one anywhere else. A pasted URL is
@@ -12,9 +16,9 @@
  */
 import { readFileSync } from "node:fs";
 import { definePack, source } from "dovre/canary/sdk.ts";
-import { type Api, findApis, opOf, search } from "./found.ts";
+import { type Api, findApis, type Given, opOf, search, withGiven } from "./found.ts";
 import { fromCurl, fullUrl, headerLines, MAX_BODY_IN, MAX_HEADERS, MAX_URL, METHODS, sentBody, sentHeaders } from "./model.ts";
-import { specDoc } from "./openapi.ts";
+import { specDoc, specOps } from "./openapi.ts";
 import { type Answer, createSend, loopback, pretty, type Request, type Send } from "./wire.ts";
 
 export type HttpOptions = {
@@ -24,6 +28,8 @@ export type HttpOptions = {
   test?: Readonly<Record<string, string>>;
   /** More addresses that are test, for a pasted URL: `https://other.test.example.com`. */
   testOrigins?: readonly string[];
+  /** Where an API gives its own OpenAPI, by its checkout's folder. On this machine, or an address `test` or `testOrigins` has. */
+  descriptions?: Readonly<Record<string, string>>;
   send?: Send;
 };
 
@@ -48,6 +54,9 @@ export type Outcome = { answer: Omit<Answer, "text"> & { text: string; json: boo
 
 const HITS = 12;
 const EVERY_MS = 10 * 60_000;
+/** How long a description from an address is good for. One that failed is asked for again the next time. */
+const DESCRIPTION_MS = 60 * 60_000;
+const DESCRIPTION_WAIT_MS = 10_000;
 const PLACES: Record<Place, string> = { local: "this machine", test: "test" };
 /** What the connection itself decides. */
 const OURS = new Set(["host", "content-length", "transfer-encoding", "connection", "upgrade", "expect", "te", "trailer", "keep-alive"]);
@@ -68,10 +77,15 @@ export function createHttpPack2(o: HttpOptions) {
   const send = o.send ?? createSend();
   const test = Object.fromEntries(Object.entries(o.test ?? {}).filter(([, at]) => /^https?:\/\//i.test(at) && URL.canParse(at)));
   const testOrigins = new Set([...Object.values(test), ...(o.testOrigins ?? [])].flatMap((at) => (URL.canParse(at) ? [new URL(at).origin] : [])));
+  const given: (Given & { at?: number })[] = Object.entries(o.descriptions ?? {}).map(([repo, url]) => ({ repo, url }));
+  let files: Api[] = [];
   let apis: Api[] | undefined;
   let reading: Promise<Api[]> | undefined;
+  /** Someone asked for all of it again. */
+  let again = false;
 
-  const read = () => (reading ??= findApis(o.dir, test).then((found) => (apis = found)).finally(() => { reading = undefined; }));
+  const put = () => (apis = withGiven(files, given, test));
+  const read = () => (reading ??= findApis(o.dir, test).then((found) => { files = found; return put(); }).finally(() => { reading = undefined; }));
   const known = async () => apis ?? read();
 
   /** Why a request can't go to `url`, whatever asked for it. */
@@ -80,6 +94,33 @@ export function createHttpPack2(o: HttpOptions) {
     if (url.username || url.password) return "Take the name and password out of the address, and put them in a header.";
     if (loopback(url.hostname) || testOrigins.has(url.origin)) return undefined;
     return `${url.host} isn't this machine, and isn't known to be test, so nothing is sent there.`;
+  }
+
+  /** An API's own description, or why there's none. Never what the answer said, which could be anything. */
+  async function describe(at: string, now: () => number): Promise<{ text: string } | { problem: string }> {
+    if (!URL.canParse(at)) return { problem: "Its address isn't a whole one." };
+    const url = new URL(at);
+    const no = refused(url);
+    if (no) return { problem: no };
+    const late = AbortSignal.timeout(DESCRIPTION_WAIT_MS);
+    const got = await send({ method: "GET", url, headers: [["Accept", "application/json, */*"]] }, { signal: late, now });
+    if ("failed" in got) return { problem: late.aborted ? `No answer in ${DESCRIPTION_WAIT_MS / 1000} seconds.` : got.failed };
+    if (got.status !== 200) return { problem: `${url.host} answered ${got.status}.` };
+    if (got.cut) return { problem: "It's too big to read." };
+    const text = got.text.replace(/^\ufeff/, "");
+    return specOps(text).ok ? { text } : { problem: `What ${url.host} answered isn't an OpenAPI description.` };
+  }
+
+  /** Asks for the descriptions that are due, side by side. */
+  async function ask(now: () => number) {
+    const all = again;
+    again = false;
+    await Promise.all(given.map(async (g) => {
+      if (!all && g.at !== undefined && !g.problem && now() - g.at < DESCRIPTION_MS) return;
+      const got = await describe(g.url, now).catch(() => ({ problem: "It can't be asked for." }));
+      if ("problem" in got) g.problem = got.problem;
+      else Object.assign(g, { text: got.text, at: now(), problem: undefined });
+    }));
   }
 
   async function open(input: unknown): Promise<Opened | { no: string }> {
@@ -104,7 +145,7 @@ export function createHttpPack2(o: HttpOptions) {
     const id = isObj(input) ? str(input.id, 1000) : undefined;
     const it = id === undefined ? undefined : opOf(await known(), id);
     const doc = it?.api.text && specDoc(it.api.text, it.op.method, it.op.path);
-    if (!it || !doc) return { no: "That request isn't in the checkouts any more." };
+    if (!it || !doc) return { no: "That request isn't in any description any more." };
     const input_ = (p: { name: string; type: string; about: string; required: boolean }): Input => ({ name: p.name, about: [p.type, p.about].filter(Boolean).join(". "), required: p.required });
     const of = (where: string) => doc.params.filter((p) => p.in === where).map(input_);
     const gaps = [...new Set([...it.op.path.matchAll(GAP)].map((m) => m[1]!))];
@@ -162,7 +203,7 @@ export function createHttpPack2(o: HttpOptions) {
     const id = str(input.id, 1000);
     const it = id === undefined ? undefined : opOf(await known(), id);
     const doc = it?.api.text && specDoc(it.api.text, it.op.method, it.op.path);
-    if (!it || !doc) return { no: "That request isn't in the checkouts any more." };
+    if (!it || !doc) return { no: "That request isn't in any description any more." };
     const place = input.where === "test" ? "test" : "local";
     const base = it.api[place];
     if (!base) return { no: `Dovre doesn't know where ${it.api.name} is on ${PLACES[place]}.` };
@@ -226,16 +267,24 @@ export function createHttpPack2(o: HttpOptions) {
       http: source({
         label: "APIs in the checkouts",
         everyMs: EVERY_MS,
-        load: async () => (await read()).map(({ text: _text, ...api }) => api),
+        load: async (ctx) => {
+          // The files first, so there's something to find while the addresses are asked.
+          await read();
+          await ask(ctx.now);
+          return put().map(({ text: _text, ...api }) => api);
+        },
       }),
     },
 
     actions: {
       read: {
-        about: "Look through the checkouts again",
+        about: "Look through the checkouts and ask for the descriptions again",
         clicks: "once",
         // Dovre reads the source again after an action, and that's the looking.
-        run: async () => ({ ok: true, message: "Looked again." }),
+        run: async () => {
+          again = true;
+          return { ok: true, message: "Looked again." };
+        },
       },
     },
 
@@ -272,6 +321,7 @@ export function createHttpPack2(o: HttpOptions) {
       if (!all) return { summary: problem ? "Not read" : "Reading…", page: { blocks: [ui.facts("APIs", [{ label: "Now", value: problem ?? "Reading…" }])] } };
       const described = all.filter((a) => a.ops.length);
       const broken = all.filter((a) => a.problem);
+      const old = all.filter((a) => a.stale);
       const bare = all.filter((a) => !a.ops.length && !a.problem);
       const count = described.reduce((n, a) => n + a.ops.length, 0);
       const found = `${plural(count, "request", "requests")} in ${plural(described.length, "API", "APIs")}`;
@@ -284,9 +334,10 @@ export function createHttpPack2(o: HttpOptions) {
             note: a.problem ?? (a.ops.length ? plural(a.ops.length, "request", "requests") : a.local ?? ""),
             facts: [
               a.problem && { label: "Problem", value: { text: a.problem, tone: "bad" } },
+              a.stale && { label: "Not up to date", value: { text: a.stale, tone: "warn" } },
               { label: "On this machine", value: a.local ?? "Not known", mono: Boolean(a.local) },
               { label: "On test", value: a.test ?? "Not known", mono: Boolean(a.test) },
-              { label: "Description", value: a.file ?? "No OpenAPI file in the checkout" },
+              { label: "Description", value: a.url ?? a.file ?? "No OpenAPI file in the checkout" },
             ],
             blocks: [a.ops.length > 0 && ui.table({
               title: "Requests", items: a.ops, id: (op) => `${op.method} ${op.path}`,
@@ -299,6 +350,7 @@ export function createHttpPack2(o: HttpOptions) {
               { label: "Sends to", value: testOrigins.size ? "This machine and test, nowhere else" : "This machine only. No test addresses are set up." },
               !count && { label: "No requests", value: "There are no OpenAPI files in the checkouts. A URL or a curl works." },
               broken.length > 0 && { label: "Can't be read", value: { text: broken.map((a) => a.name).join(", "), tone: "warn" } },
+              old.length > 0 && { label: "Descriptions not up to date", value: { text: old.map((a) => a.name).join(", "), tone: "warn" } },
               problem && { label: "Not up to date", value: { text: problem, tone: "warn" } },
             ]),
           ]),
