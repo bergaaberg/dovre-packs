@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { assertDoors } from "dovre/pack-testing.ts";
 
-const ON_2 = ["duckdb", "otel-sink"];
+const ON_2 = ["duckdb", "jira", "otel-sink"];
 
 test("packs import core only through its SDK", () => {
   assertDoors(join(import.meta.dirname, "..", "packs"), { "dovre/canary/sdk-testing.ts": ON_2.length, "dovre/canary/sdk.ts": ON_2.length });

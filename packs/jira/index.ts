@@ -96,7 +96,7 @@ export function createJiraPack(
     kept: () => kept,
     manifest: {
       api: "2.5",
-      version: "1.4.0",
+      version: "1.5.0",
       id: "jira",
       name: "Jira",
       description: "Jira issues assigned to me, what moved in my projects, ticket keys as links, and filing tickets.",
