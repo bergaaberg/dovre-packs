@@ -1,5 +1,9 @@
 # otel-sink
 
+## 1.3.0 — 2026-12-29
+
+- Runs on Dovre 2.0 too: `createOtelSinkPack2` in `dovre2.ts`, on core's `dovre-2.0` branch. Apps send to `/ingest/otel-sink` with a token made on its page. Local only. Not there yet: a service's repo (`OTEL_SINK_SERVICES`), Investigate, and the version on Deploys. The 1.x pack is unchanged.
+
 ## 1.2.2 — 2026-12-18
 
 - Drops the page descriptions Bino read (`about`, retired in pack API 2.14).
