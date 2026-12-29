@@ -1,7 +1,7 @@
 .duck { display: grid; }
 [hidden] { display: none !important; }
 .side, .desk { min-width: 0; }
-.side { display: grid; align-content: start; gap: 10px; margin-bottom: 18px; }
+.side { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; margin-bottom: 18px; }
 .desk { display: grid; align-content: start; gap: 16px; }
 .duck.none .side { max-width: 520px; }
 .duck.none :is(.query, .result) { display: none; }
