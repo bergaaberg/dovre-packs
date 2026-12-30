@@ -1,5 +1,9 @@
 # http
 
+## 1.6.0 — 2026-12-29
+
+- On Dovre 2.0, a wait shows when it takes more than a quarter of a second: faint cards where your APIs will be, and a moving line under the search field while it finds or opens a request.
+
 ## 1.5.0 — 2026-12-29
 
 - On Dovre 2.0, a new look and more to work with. Your APIs are listed before you search. The body is a code field with colours that says which line isn't valid JSON, and headers are rows: paste several lines and each gets its own. Headers you typed follow along to the next request to the same API, and to no other.

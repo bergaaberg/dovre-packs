@@ -37,6 +37,12 @@
 .source-head:is(:hover, :focus-within) .bare.off { opacity: 1; }
 .source-head:is(:hover, :focus-within):has(> .off) small { opacity: 0; }
 
+.ghost-list { display: grid; gap: 4px; margin-top: 36px; }
+.ghost-row { display: flex; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 10px; background: var(--cx-fill); }
+.ghost-line { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 24px; padding: 11px 0; border-bottom: 1px solid var(--cx-line); }
+.busy:is(.opener, .source-head)::after { inset-inline: 10px; bottom: -4px; }
+.source-head.busy::after { bottom: 0; }
+
 .query, .result .panel { display: grid; gap: 12px; padding: 16px; }
 .query > *, .result .panel > * { min-width: 0; }
 .into { min-width: 0; color: var(--cx-muted); font-size: 13px; }

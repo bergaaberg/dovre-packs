@@ -1,5 +1,9 @@
 # duckdb
 
+## 1.5.0 — 2026-12-29
+
+- On Dovre 2.0, a wait shows when it takes more than a quarter of a second: faint rows where tables and their contents will be, and a moving line when a path is opened or something is taken off the list.
+
 ## 1.4.0 — 2026-12-29
 
 - On Dovre 2.0, it has a page of its own: what's open on the left, a query and its rows on the right. SQL is coloured and completed from your tables and columns, rows sort by a click on the header, and a value too long for its cell is read under the table. Stop ends the query in DuckDB too. A dropped file is opened right away.

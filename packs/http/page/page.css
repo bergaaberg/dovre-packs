@@ -31,6 +31,11 @@
 .api-card small { color: var(--cx-muted); font: 400 12px/1.5 var(--cx-sans); overflow-wrap: anywhere; }
 .api-card small.warn { color: var(--cx-warn); }
 
+.home > .panel-head { min-height: 36px; }
+.api-card.ghost { justify-content: stretch; justify-items: stretch; gap: 11px; padding-block: 17px; }
+.api-card.ghost .thin { width: calc(var(--wide) * .6); height: 9px; }
+.finder.busy::after { inset-inline: 24px; bottom: -6px; }
+
 .work { display: grid; gap: 16px; align-items: start; }
 .work > * { min-width: 0; }
 .ask .panel, .result .panel { display: grid; gap: 18px; padding: 16px; }

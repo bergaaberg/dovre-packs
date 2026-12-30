@@ -118,7 +118,7 @@ export function createDuckDbPack(opts: CreateDuckDbPackOpts = {}): Pack & {
 
     manifest: {
       api: "2.2",
-      version: "1.4.0",
+      version: "1.5.0",
       id: "duckdb",
       name: "DuckDB",
       description: "Agentic analytics on local DuckDB databases, Parquet, CSV, and JSON lines files. Hosted, DuckDB runs in your browser over Parquet, CSV and JSON lines files in R2.",

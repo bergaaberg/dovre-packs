@@ -1,6 +1,6 @@
 .otel { container: otel / inline-size; display: grid; gap: 16px; }
 [hidden] { display: none !important; }
-.otel.none :is(.services, .split, .top) { display: none; }
+.otel.none > :is(.services, .split, .top) { display: none; }
 .bad { color: var(--cx-bad); }
 .warn { color: var(--cx-warn); }
 .top { display: flex; align-items: center; gap: 12px; }
@@ -27,6 +27,18 @@ svg.bars.bars { display: block; width: 100%; height: 34px; }
 .num { display: grid; min-width: 0; }
 .num b { white-space: nowrap; font: 600 16px/1.3 var(--cx-sans); font-variant-numeric: tabular-nums; }
 .num small { color: var(--cx-muted); font: 400 12px var(--cx-sans); }
+
+.starting { display: grid; gap: 16px; }
+/* The rows of buttons above the services and the list. */
+.starting::before, .starting .listing::before { content: ""; display: block; height: 36px; }
+.starting .listing::before { height: 42px; }
+.ghost.service, .ghost.metric { gap: 12px; }
+.ghost .tall { width: 100%; height: 34px; border-radius: 8px; }
+.ghost-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(40px, 1fr); align-items: center; gap: 14px; min-height: 44px; padding: 0 10px; }
+.ghost-span { display: grid; grid-template-columns: calc(42% - 12px) minmax(0, 1fr); align-items: center; gap: 12px; min-height: 44px; border-top: 1px solid var(--cx-line); }
+.ghost .bar-ghost { height: 8px; }
+.ghost-span .bar-ghost { width: calc(100% - var(--wide) * .6); margin-left: calc(var(--wide) * .5); }
+.bar.busy::after { inset-inline: 6px; bottom: 2px; }
 
 .split { display: grid; gap: 16px; align-items: start; }
 .split > * { min-width: 0; }

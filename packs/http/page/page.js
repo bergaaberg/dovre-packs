@@ -165,7 +165,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     }
     let got;
     try {
-      got = await call("find", q, { signal: mine.signal });
+      got = await during(box, call("find", q, { signal: mine.signal }));
     } catch (err) {
       if (mine.signal.aborted) return;
       hits = [];
@@ -207,12 +207,15 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   let homeSaid = "";
   async function drawHome(settled) {
     let apis;
+    const off = later(() => { if (!homeSaid && !signal.aborted) home.replaceChildren(el("div", { class: "panel-head" }, el("h3", {}, "Your APIs")), ghosts("Looking for your APIs", "apis", ...shapes(6, "api-card", "", "thin", "thin"))); });
     try {
       apis = await call("apis");
     } catch (err) {
+      off();
       if (!signal.aborted && !homeSaid) home.replaceChildren(el("p", { class: "problem", role: "alert" }, err.message));
       return;
     }
+    off();
     const said = JSON.stringify(apis);
     if (said === homeSaid) return;
     homeSaid = said;
@@ -251,7 +254,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     show(false);
     let got;
     try {
-      got = await call("open", what, { signal: mine.signal });
+      got = await during(box, call("open", what, { signal: mine.signal }));
     } catch (err) {
       if (!mine.signal.aborted) say(err.message);
       return;

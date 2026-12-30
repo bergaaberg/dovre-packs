@@ -50,7 +50,7 @@ export function createOtelSinkPack(opts: { now?: () => number } = {}): Pack & { 
     manifest: {
       api: "2.0",
       db: "raw",
-      version: "1.4.0",
+      version: "1.5.0",
       id: ID,
       name: "OTel sink",
       description: "Receives OTLP/HTTP (traces, metrics, logs) straight from your apps: RED per service, errors with their trace, a waterfall, a log tail.",

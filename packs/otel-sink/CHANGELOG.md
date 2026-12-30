@@ -1,5 +1,10 @@
 # otel-sink
 
+## 1.5.0 — 2026-12-29
+
+- On Dovre 2.0, a wait shows when it takes more than a quarter of a second: faint shapes for the page, a service's traces, its metrics and a trace's waterfall. The page was blank until then.
+- Picking a service, Failed or a log level while the list is held still reads it once. It used to stay empty, or as it was.
+
 ## 1.4.0 — 2026-12-29
 
 - On Dovre 2.0, it has a page of its own that follows along as things come in: services with a day of requests by hour, their traces and logs, and a week of each metric. A trace opens beside the list as a waterfall, on the span that failed deepest. Hold it still when it moves too fast.

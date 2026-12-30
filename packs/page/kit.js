@@ -96,6 +96,31 @@ function waiting({ motion, signal, title, note }) {
   return { node, stop, say: (text) => { more.textContent = text; } };
 }
 
+/** Most answers come at once, and something that flashes by is only noise. */
+const SOON = 250;
+/** Calls `show` if it takes a while. What comes back calls it off. */
+function later(show) {
+  const timer = setTimeout(show, SOON);
+  return () => clearTimeout(timer);
+}
+/** A moving line along `node` until `asked` has its answer, and no longer than the last one asked. Gives `asked` back. */
+function during(node, asked) {
+  node.asked = asked;
+  const off = later(() => node.classList.add("busy"));
+  const done = () => { off(); if (node.asked === asked) { node.asked = undefined; node.classList.remove("busy"); } };
+  asked.then(done, done);
+  return asked;
+}
+/** Faint shapes where things will be, so nothing jumps when they come. `said` is for who can't see them. */
+const ghosts = (said, kind, ...shapes) => el("div", { class: "ghosts", role: "status" }, el("span", { class: "unseen" }, said), el("div", { class: kind, "aria-hidden": "true" }, ...shapes));
+/** `n` shapes, each as wide as a word or two and no two beside each other alike. */
+const shapes = (n, kind, ...inside) => Array.from({ length: n }, (_, i) => {
+  const node = el("div", { class: `ghost ${kind}` }, ...inside.map((k) => el("i", { class: k })));
+  node.style.setProperty("--wide", `${[62, 84, 48, 73, 56, 90, 67][i % 7]}%`);
+  node.style.setProperty("--turn", `${i * 70}ms`);
+  return node;
+});
+
 // ── Lists that change while they're looked at ──
 
 /**
