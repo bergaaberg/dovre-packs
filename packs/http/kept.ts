@@ -12,7 +12,9 @@ import { headerLines, METHODS } from "./model.ts";
 
 /** `from`: the id of the request in a description it was filled in from. */
 export type KeptRequest = { name: string; from?: string; method: string; url: string; headers: string; body?: string };
-export type KeptFile = { id: string; hash: string; at: number } & ({ request: KeptRequest } | { problem: string });
+export type KeptFile<T = KeptRequest> = { id: string; hash: string; at: number } & ({ is: T } | { problem: string });
+/** How something's kept: as text, and back. Undefined when that isn't what the text is. */
+export type Kind<T> = { what: string; written(it: T): string; read(text: string): T | undefined };
 /** `left`: what wasn't written, by name. */
 export type Scrubbed = { request: KeptRequest; left: string[] };
 
@@ -25,7 +27,10 @@ const TAKEN = /^(con|prn|aux|nul|com\d|lpt\d)$/;
 
 const SECRET = /auth(?!or(?!i[sz]))|cookie|token|secret|pass(w|phrase|code|$)|pwd|api[-_]?key|subscription[-_]?key|session|signature|credential|^(sig|pin|otp|cvc|cvv)$/i;
 const TOKEN = /\beyJ[\w-]{8,}\.[\w-]+(\.[\w-]*)?/g;
-const isSecret = (name: string, value: string) => value !== "" && (SECRET.test(name) || value.search(TOKEN) >= 0 || /^(bearer|basic)\s+\S/i.test(value));
+/** `{{…}}`: filled in when it's sent, so it's never the secret itself. */
+export const REFS = /\{\{\s*([^{}]+?)\s*\}\}/g;
+const own = (value: string) => value.replace(REFS, "").replace(/^\s*(bearer|basic)\s*$/i, "").trim() !== "";
+export const isSecret = (name: string, value: string) => own(value) && (SECRET.test(name) || value.search(TOKEN) >= 0 || /^(bearer|basic)\s+\S/i.test(value));
 const line = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
 const decoded = (s: string) => { try { return decodeURIComponent(s.replaceAll("+", " ")); } catch { return s; } };
 
@@ -41,7 +46,7 @@ export function scrub(r: KeptRequest): Scrubbed {
     return part.slice(0, at + 1);
   };
   const headers = headerLines(r.headers).map(([k, v]) => {
-    if (!isSecret(k, v) && !(v && /key$/i.test(k))) return `${k}: ${v}`.trimEnd();
+    if (!isSecret(k, v) && !(own(v) && /key$/i.test(k))) return `${k}: ${v}`.trimEnd();
     left.add(k);
     return `${k}:`;
   }).join("\n");
@@ -93,7 +98,11 @@ const CHANGED = "It was changed somewhere else since you opened it. Open it agai
 const GONE = "It isn't kept any more.";
 export type Put = { id: string; hash: string } | { no: string };
 
-export function createKept(dir: string) {
+const REQUESTS: Kind<KeptRequest> = { what: "request", written, read: readBack };
+
+export function createKept(dir: string): Kept;
+export function createKept<T extends { name: string }>(dir: string, kind: Kind<T>): Kept<T>;
+export function createKept(dir: string, kind: Kind<KeptRequest> = REQUESTS): Kept {
   /** What was taken out, until Dovre stops: enough for changing your mind. */
   const removed = new Map<string, string>();
   const fileOf = (id: string) => (FILE.test(`${id}.http`) ? join(dir, `${id}.http`) : undefined);
@@ -115,15 +124,15 @@ export function createKept(dir: string) {
       const no = (problem: string) => ({ id, hash: "", at: s.mtimeMs, problem });
       if (s.size > MAX_FILE) return no("The file is too big.");
       const text = await readFile(file, "utf8");
-      const request = readBack(text);
-      return request ? { id, hash: hashOf(text), at: s.mtimeMs, request } : no("There's no request in the file.");
+      const is = kind.read(text);
+      return is ? { id, hash: hashOf(text), at: s.mtimeMs, is } : no(`There's no ${kind.what} in the file.`);
     } catch (e) { if (missing(e)) return undefined; throw e; }
   }
   async function create(name: string, text: string): Promise<Put> {
     await mkdir(dir, { recursive: true });
     if ((await readdir(dir)).filter((f) => FILE.test(f)).length >= MAX_FILES) return { no: `${MAX_FILES} are kept already. Take one out first.` };
-    const slug = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, "") || "request";
-    const base = TAKEN.test(slug) ? `${slug}-request` : slug;
+    const slug = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, "") || kind.what;
+    const base = TAKEN.test(slug) ? `${slug}-${kind.what}` : slug;
     for (let n = 1; ; n++) {
       const id = n === 1 ? base : `${base}-${n}`;
       try {
@@ -148,16 +157,14 @@ export function createKept(dir: string) {
 
   return {
     read,
-    /** The last one changed first. */
     async list(): Promise<KeptFile[]> {
       let names: string[];
       try { names = await readdir(dir); } catch (e) { if (missing(e)) return []; throw e; }
       const all = await Promise.all(names.filter((f) => FILE.test(f)).slice(0, MAX_FILES).map((f) => read(f.slice(0, -5))));
       return all.filter((k) => k !== undefined).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
     },
-    /** A new one, or in place of one that's still as it was when it was opened. */
-    put: (r: KeptRequest, over?: { id: string; hash: string }) => inTurn(() => (over ? replace(over.id, over.hash, () => written(r)) : create(r.name, written(r)))),
-    name: (id: string, hash: string, name: string) => inTurn(() => replace(id, hash, (was) => { const r = readBack(was); return r && written({ ...r, name }); })),
+    put: (r: KeptRequest, over?: { id: string; hash: string }) => inTurn(() => (over ? replace(over.id, over.hash, () => kind.written(r)) : create(r.name, kind.written(r)))),
+    name: (id: string, hash: string, name: string) => inTurn(() => replace(id, hash, (was) => { const r = kind.read(was); return r && kind.written({ ...r, name }); })),
     remove: (id: string) => inTurn(async () => {
       const was = await textOf(id);
       if (was === undefined) return false;
@@ -165,14 +172,43 @@ export function createKept(dir: string) {
       removed.set(id, was);
       return true;
     }),
-    /** Puts back what was taken out, as it was. */
     undo: (id: string) => inTurn(async (): Promise<Put> => {
       const was = removed.get(id);
       if (was === undefined) return { no: GONE };
-      const put = await create(readBack(was)?.name || id, was);
+      const put = await create(kind.read(was)?.name || id, was);
       if (!("no" in put)) removed.delete(id);
       return put;
     }),
   };
 }
-export type Kept = ReturnType<typeof createKept>;
+export type Kept<T = KeptRequest> = {
+  read(id: string): Promise<KeptFile<T> | undefined>;
+  /** The last one changed first. */
+  list(): Promise<KeptFile<T>[]>;
+  /** A new one, or in place of one that's still as it was when it was opened. */
+  put(it: T, over?: { id: string; hash: string }): Promise<Put>;
+  name(id: string, hash: string, name: string): Promise<Put>;
+  remove(id: string): Promise<boolean>;
+  /** Puts back what was taken out, as it was. */
+  undo(id: string): Promise<Put>;
+};
+
+const GAP = /^\{([^{}/]{1,100})\}$/;
+const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+/** What a kept address has in the gaps of the path it came from, whatever it starts with. Undefined when it's another path now. */
+export function valuesOf(url: string, path: string): { path: Record<string, string>; query: Record<string, string> } | undefined {
+  const at = url.indexOf("?");
+  const names: string[] = [];
+  const like = path.split(/(\{[^{}/]{1,100}\})/).map((part) => {
+    const gap = GAP.exec(part)?.[1];
+    if (gap === undefined) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    names.push(gap);
+    return "([^/]*)";
+  }).join("");
+  const m = new RegExp(`${like}$`).exec(at < 0 ? url : url.slice(0, at));
+  if (!m) return undefined;
+  return {
+    path: Object.fromEntries(names.map((n, i) => [n, m[i + 1] === `{${n}}` ? "" : decode(m[i + 1]!)])),
+    query: Object.fromEntries(at < 0 ? [] : new URLSearchParams(url.slice(at + 1))),
+  };
+}

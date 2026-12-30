@@ -1,5 +1,12 @@
 # http
 
+## 1.9.0 — 2026-12-30
+
+- On Dovre 2.0, chains: requests sent one after another, each with what it needs from the answers before it. A value comes from an earlier step, from what's typed at the start, or from what's typed when the run gets there. A step can be another chain, can ask first and show exactly what it will send, and one that only reads can ask again until a field has a value.
+- A run stops at the first failure, open on what was sent and answered. `Run on from here` keeps the answers from the steps before. They're in memory only: gone at midnight, and when Dovre stops.
+- `Make a chain of these` turns what you sent today into steps, linked by the values that were used.
+- A chain is kept as one `.http` file, in `chains` in the `keep` folder, without what signs you in. The new `as` option says who a step can be sent as, as headers by API.
+
 ## 1.8.0 — 2026-12-30
 
 - On Dovre 2.0, what you sent today is listed on the page, and a press brings a request back with its answer. It's in memory only: gone at midnight, and when Dovre stops.

@@ -138,3 +138,94 @@
   .turning .icon { animation: http-turn 1s linear infinite; }
 }
 @keyframes http-turn { to { transform: rotate(1turn); } }
+
+.had-in { display: grid; min-width: 0; }
+.row.pick { grid-template-columns: 16px 1fr; gap: 10px; align-items: center; }
+.row.pick .icon { color: var(--cx-accent); opacity: 0; }
+.row.pick[aria-pressed="true"] { background: var(--cx-accent-wash); }
+.row.pick[aria-pressed="true"] .icon { opacity: 1; }
+
+.chain { display: grid; gap: 12px; max-width: 980px; }
+.chain > * { min-width: 0; }
+.chain-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px; }
+.chain-name { flex: 1 1 220px; min-width: 0; min-height: 40px; padding: 4px 10px; background: transparent; font: 600 18px/1.4 var(--cx-sans); }
+.chain-keep { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+.chain-keep small { color: var(--cx-muted); font-size: 13px; overflow-wrap: anywhere; }
+.start { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; padding: 16px; }
+.asks { display: flex; flex: 1 1 300px; flex-wrap: wrap; gap: 12px; min-width: 0; }
+.asks:empty { display: none; }
+.start-ask { display: grid; flex: 0 1 210px; gap: 4px; min-width: 0; color: var(--cx-muted); font: 400 13px/1.4 var(--cx-mono); overflow-wrap: anywhere; }
+.start-ask input { width: 100%; min-width: 0; color: var(--cx-ink); font: 400 14px var(--cx-mono); }
+.start-end { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-left: auto; }
+.run-note { color: var(--cx-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.run-note.good, .went.good { color: var(--cx-ok); }
+.run-note.bad, .went.bad { color: var(--cx-bad); }
+.run-note.warn, .went.warn { color: var(--cx-warn); }
+
+.steps { display: grid; gap: 6px; }
+.step { display: grid; padding: 4px; }
+.step > * { min-width: 0; }
+.step.waits { box-shadow: inset 0 0 0 1.5px var(--cx-warn); }
+.step.failed { box-shadow: inset 0 0 0 1.5px var(--cx-bad); }
+.step-head { display: flex; gap: 6px 14px; justify-content: flex-start; align-items: center; width: 100%; min-height: 54px; padding: 8px 14px; border-radius: 12px; background: transparent; text-align: left; white-space: normal; }
+.step-head:hover { background: var(--cx-tint); }
+.step-no { flex: none; width: 20px; color: var(--cx-muted); font: 600 13px var(--cx-mono); }
+.step-in { display: grid; flex: 1 1 200px; min-width: 0; }
+.step-in strong { font: 550 15px/1.5 var(--cx-sans); overflow-wrap: anywhere; }
+.step-in .path { color: var(--cx-muted); font: 400 13px/1.5 var(--cx-mono); overflow-wrap: anywhere; }
+.step-in .verb { min-width: 0; }
+.badge { flex: none; padding: 2px 10px; border-radius: 999px; background: var(--cx-warn-wash); color: var(--cx-warn); font: 550 12px/1.6 var(--cx-sans); }
+.badge.bad { background: var(--cx-bad-wash); color: var(--cx-bad); }
+.went { flex: 0 1 auto; color: var(--cx-muted); font: 550 13px/1.5 var(--cx-sans); text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.settings { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.settings, .step-title, .went-in, .step > .step-end, .pause-in { margin-inline: 48px 14px; }
+.step > .step-end { margin-block: 12px 12px; }
+.step-title { margin-block: 6px 8px; }
+.field { display: grid; grid-template-columns: minmax(90px, 200px) minmax(0, 260px) minmax(0, 1fr); gap: 6px 12px; align-items: center; }
+.field > * { min-width: 0; }
+.field > .choice { justify-self: start; grid-column: span 2; }
+.field-name { font: 400 13px/1.4 var(--cx-mono); overflow-wrap: anywhere; }
+.field-name.plain { color: var(--cx-muted); font-family: var(--cx-sans); }
+.field-name i { color: var(--cx-warn); font-style: normal; }
+.field select { width: 100%; min-height: 36px; font-size: 14px; text-overflow: ellipsis; }
+.field .value { width: 100%; min-width: 0; min-height: 36px; box-sizing: border-box; font: 400 13px var(--cx-mono); }
+.step-title .value { grid-column: span 2; font: 400 14px var(--cx-sans); }
+.wait-in { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; color: var(--cx-muted); font-size: 13px; }
+.wait-in .value { flex: 1 1 80px; width: auto; }
+.wait-in .secs { flex: 0 0 74px; }
+.as-text { min-width: 0; }
+.as-text > summary, .inner > summary { min-height: 32px; cursor: pointer; color: var(--cx-muted); font-size: 13px; line-height: 32px; }
+.as-text > .part { margin-top: 6px; }
+.went-in { display: grid; gap: 6px; }
+.went-in:not(:empty) { margin-block: 4px 14px; }
+.inner > summary > span { color: var(--cx-ink); font-size: 14px; }
+.inner > summary > small.went { display: inline; margin-left: 12px; }
+div.inner { color: var(--cx-muted); font-size: 14px; line-height: 32px; }
+.sent-text { max-height: 40vh; margin: 0; padding: 12px 14px; overflow: auto; border-radius: 12px; background: var(--cx-fill); font: 400 13px/1.6 var(--cx-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-end { display: flex; flex-wrap: wrap; gap: 8px; }
+.pause > form.pause-in { display: grid; justify-items: stretch; align-items: start; gap: 12px; margin-block: 8px 14px; }
+.pause-in .start-ask { max-width: 280px; }
+.adding { display: grid; gap: 6px; }
+.add-in { position: relative; }
+.add-in > .icon.icon { position: absolute; top: 15px; left: 18px; color: var(--cx-muted); pointer-events: none; }
+.add-in input { width: 100%; min-height: 44px; box-sizing: border-box; padding-left: 44px; }
+.add-hits { display: grid; padding: 4px; border-radius: var(--cx-radius); background: var(--cx-fill); }
+.add-hits:empty { display: none; }
+.add-hits .quiet { padding: 8px 12px; }
+.ready { display: grid; gap: 6px; }
+.ready:empty { display: none; }
+.ready-in { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; background: var(--cx-ok-wash); }
+.ready-in > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.ready-in .path { font: 400 14px var(--cx-mono); }
+
+@container http (max-width: 620px) {
+  .settings, .step-title, .went-in, .step > .step-end, .pause-in { margin-inline: 12px; }
+  .field { grid-template-columns: minmax(0, 1fr); gap: 4px; padding-block: 4px; }
+  .field > .choice, .step-title .value { grid-column: auto; }
+  .step-head { flex-wrap: wrap; }
+  .step-in { flex-basis: 70%; }
+  .step-head .went { margin-left: 34px; text-align: left; }
+  .start-ask, .start-end { flex: 1 1 100%; }
+  .start-end { justify-content: space-between; }
+  .chain-keep { margin-left: 38px; }
+}
