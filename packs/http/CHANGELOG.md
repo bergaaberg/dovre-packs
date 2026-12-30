@@ -1,5 +1,10 @@
 # http
 
+## 1.8.0 — 2026-12-30
+
+- On Dovre 2.0, what you sent today is listed on the page, and a press brings a request back with its answer. It's in memory only: gone at midnight, and when Dovre stops.
+- `Keep` saves a request as a `.http` file in the folder the new `keep` option names, and it's then listed first on the page. Its answer is never saved, and what signs you in is left out: tokens, passwords, cookies and API keys. Change its name in place, and take it out with an undo. Without `keep` there's no button.
+
 ## 1.7.0 — 2026-12-29
 
 - On Dovre 2.0, an id in an answer leads on: press the arrow beside it, and the request that takes it opens filled in, in any of your APIs. One that only reads is sent right away. The back button goes to the answer you came from. It goes by names, such as `customerId` or an `id` in `customer`.

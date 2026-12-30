@@ -34,6 +34,23 @@
 .home > .panel-head { min-height: 36px; }
 .api-card.ghost { justify-content: stretch; justify-items: stretch; gap: 11px; padding-block: 17px; }
 .api-card.ghost .thin { width: calc(var(--wide) * .6); height: 9px; }
+.hads { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 18px 16px; align-items: start; margin-bottom: 8px; }
+.had { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.rows { display: grid; gap: 2px; width: 100%; padding: 4px; box-sizing: border-box; border-radius: var(--cx-radius); background: var(--cx-fill); }
+.row { display: grid; gap: 2px; justify-content: stretch; justify-items: stretch; width: 100%; min-width: 0; padding: 8px 12px; border-radius: 10px; background: transparent; text-align: left; white-space: normal; }
+.row:hover { background: var(--cx-tint); }
+.row-in, .row-top { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.row-top { flex-wrap: wrap; gap: 0 10px; }
+.row .verb { min-width: 0; }
+.row .path { min-width: 0; font: 400 13px/1.5 var(--cx-mono); overflow-wrap: anywhere; }
+.row strong { min-width: 0; font: 550 14px/1.5 var(--cx-sans); overflow-wrap: anywhere; }
+.row small { min-width: 0; color: var(--cx-muted); font: 400 12px/1.5 var(--cx-sans); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.row small.good { color: var(--cx-ok); }
+.row small.bad, .kept-line small.bad { color: var(--cx-bad); }
+.row small.warn { color: var(--cx-warn); }
+.kept-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.kept-name { flex: 1 1 180px; min-width: 0; max-width: 360px; min-height: 32px; padding: 4px 12px; font-size: 14px; }
+.kept-line small { flex: 0 1 auto; color: var(--cx-muted); font-size: 13px; overflow-wrap: anywhere; }
 .finder.busy::after { inset-inline: 24px; bottom: -6px; }
 
 .lead-list { display: grid; justify-items: start; gap: 2px; margin: 4px 0 8px 18px; }
@@ -109,7 +126,7 @@
 @container http (max-width: 620px) {
   .line-top { flex-wrap: wrap; }
   .line-top .quiet { flex-basis: 50%; }
-  .send { flex: 1 1 100%; order: 5; }
+  .line-top :is(.send, .keep) { flex: 1 1 40%; order: 5; }
   .hit { flex-wrap: wrap; gap: 2px 10px; }
   .hit-in { flex-basis: 70%; }
   .places { width: 100%; }
