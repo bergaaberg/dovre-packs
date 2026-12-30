@@ -88,6 +88,9 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   let finding, looking, opening, sending;
   /** Headers typed, by API: the next request to the same one starts with them, and no other API does. */
   const typedFor = new Map();
+  /** What was followed to get here, each as it was left: its form, and its answer. For as long as the page is open. */
+  let trail = [];
+  let drawnFor; // The request the form is for.
   /** How each request went last, for as long as the page is open: how long it took, and its JSON. */
   const last = new Map();
 
@@ -261,6 +264,11 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     }
     if (mine.signal.aborted) return;
     if (got.no) return say(got.no);
+    trail = [];
+    become(got, what);
+  }
+  /** Has the page be about `got`. `fill` is for what's known for its gaps. */
+  function become(got, what, fill) {
     sending?.abort();
     keepHeaders();
     req = got;
@@ -268,7 +276,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     hits = [];
     list.replaceChildren();
     lone.replaceChildren();
-    draw();
+    draw(fill);
     home.hidden = true;
     work.hidden = false;
     rest();
@@ -276,9 +284,39 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     motion.animate(result, [{ opacity: 0 }, { opacity: 1 }], 300, 120);
     (form.gaps.find((x) => !x.input.value)?.input ?? form.query.find((x) => x.required && !x.input.value)?.input ?? form.button).focus();
   }
+  /** An id in an answer, in the request that takes it. One that only reads is sent right away. */
+  async function followTo(to, value, from) {
+    opening?.abort();
+    const mine = (opening = new AbortController());
+    let got;
+    try { got = await during(result, call("open", { id: to.id }, { signal: mine.signal })); } catch (err) { got = { no: err.message }; }
+    if (mine.signal.aborted || signal.aborted || req !== from.req) return;
+    if (got.no) return say(got.no);
+    trail = [...trail.slice(-19), { req, form, where, ask: [...ask.childNodes], result: [...result.childNodes] }];
+    // An id from test is test's.
+    if (from.place) where = from.where;
+    become(got, { id: to.id }, new Map([[to.gap, value]]));
+    if (SAFE.has(req.method) && ![...form.gaps, ...form.query.filter((q) => q.required)].some((x) => !x.input.value.trim())) submit();
+  }
+  /** One step back along what was followed, to the answer that was there. */
+  function back() {
+    const was = trail.pop();
+    if (!was) return close();
+    sending?.abort();
+    sending = undefined;
+    keepHeaders();
+    ({ req, form } = was);
+    drawnFor = req;
+    ask.replaceChildren(...was.ask);
+    result.replaceChildren(...was.result);
+    go(was.where);
+    motion.animate(work, [{ opacity: 0, transform: "translateX(-10px)" }, { opacity: 1, transform: "none" }], 220);
+    result.querySelector('[role=treeitem][tabindex="0"]')?.focus();
+  }
   function close() {
     sending?.abort();
     keepHeaders();
+    trail = [];
     req = form = undefined;
     work.hidden = true;
     home.hidden = false;
@@ -302,11 +340,15 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     if (form) typedFor.set(apiOf(), form.headers.pairs.filter(([n, v]) => n && v && !same(n, "Content-Type")));
   }
 
-  function draw() {
+  /** A gap that's only called `id` is whatever the path before it is about, so it isn't the same one in another path. */
+  const gapKey = (r, name) => (/^(id|uuid|guid|key|code|number|no|nr|ref)$/i.test(name) ? r.path.slice(0, r.path.indexOf(`{${name}}`)) + name : name);
+  function draw(fill) {
     // Typed for the last request, and asked for by this one too.
-    const before = new Map([...(form?.gaps ?? []), ...(form?.query ?? [])].map((x) => [x.name, x.input.value]));
-    const input = (i, more) => ({ name: i.name, about: i.about, required: i.required, input: el("input", { type: "text", value: before.get(i.name) ?? "", title: i.about || i.name, autocomplete: "off", spellcheck: "false", oninput: (e) => e.target.removeAttribute("aria-invalid"), ...more }) });
-    const gaps = req.gaps.map((g) => input(g, { class: "gap", placeholder: g.name, "aria-label": g.name }));
+    const before = new Map([...(form?.gaps ?? []).map((x) => [gapKey(drawnFor, x.name), x.input.value]), ...(form?.query ?? []).map((x) => [x.name, x.input.value])]);
+    drawnFor = req;
+    const known = (name, gap) => (gap && fill?.get(name)) ?? before.get(gap ? gapKey(req, name) : name) ?? "";
+    const input = (i, more, gap) => ({ name: i.name, about: i.about, required: i.required, input: el("input", { type: "text", value: known(i.name, gap), title: i.about || i.name, autocomplete: "off", spellcheck: "false", oninput: (e) => e.target.removeAttribute("aria-invalid"), ...more }) });
+    const gaps = req.gaps.map((g) => input(g, { class: "gap", placeholder: g.name, "aria-label": g.name }, true));
     const fit = (x) => { x.input.style.width = `${Math.min(Math.max(x.input.value.length, x.name.length) + 4, 44)}ch`; };
     for (const g of gaps) { fit(g); g.input.addEventListener("input", () => fit(g)); }
     const query = req.query.map((q) => input(q, { placeholder: q.required ? "needed" : "any", "aria-label": q.name }));
@@ -331,11 +373,12 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     const signIn = req.signIn && !kept.some(([n]) => /auth|cookie|key|token|impostor/i.test(n))
       && el("div", { class: "ask-in" }, icon("key"), el("span", {}, "Its description asks for a sign-in."), el("button", { type: "button", class: "small", onclick: () => { signIn.remove(); headers.want("Authorization", "Bearer "); } }, "Add one"));
 
+    const backTo = trail.length ? `Back to ${trail.at(-1).req.method} ${trail.at(-1).req.path}` : "Back to the APIs";
     const button = el("button", { type: "submit", class: "primary send" }, icon("play"), el("span", {}, "Send"), el("kbd", {}, runKeys()));
     form = { gaps, query, headers, base, button, body: undefined };
     ask.replaceChildren(el("form", { class: "panel", onsubmit: (e) => { e.preventDefault(); sending ? sending.abort() : submit(); }, onkeydown: (e) => { if (isRun(e)) { e.preventDefault(); if (!sending) submit(); } } },
       el("div", { class: "line" },
-        el("div", { class: "line-top" }, el("button", { type: "button", class: "bare", "aria-label": "Back to the APIs", title: "Back to the APIs", onclick: close }, icon("back")), verb(req.method), el("span", { class: "quiet" }, [req.api, req.about].filter(Boolean).join(" · ")), button),
+        el("div", { class: "line-top" }, el("button", { type: "button", class: "bare", "aria-label": backTo, title: backTo, onclick: back }, icon("back")), verb(req.method), el("span", { class: "quiet" }, [req.api, req.about].filter(Boolean).join(" · ")), button),
         el("div", { class: "address" }, base, ...path)),
       query.length > 0 && el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Query")),
         ...query.map((q) => el("label", { class: "asked" }, el("span", { class: "asked-name" }, q.name, q.required && el("i", { title: "Needed" }, "*")), q.input, q.about && el("small", {}, q.about)))),
@@ -448,6 +491,28 @@ export default function ({ root, call, signal, onChange, motion: given }) {
       toTest && el("div", {}, el("button", { type: "button", onclick: () => { go("test"); submit(); } }, "Send it to test instead")));
   }
 
+  const leadKey = (name, under) => JSON.stringify([name, under]);
+  /** The button beside a value that some request takes. With several, it lists them under the value. */
+  function lead(to, n, item, sent) {
+    if (!to || n.kind === "word") return undefined;
+    const value = n.kind === "str" ? JSON.parse(n.s) : n.s;
+    if (!value.trim() || value.length > 200 || /[\r\n]/.test(value) || /^\.{1,2}$/.test(value.trim())) return undefined;
+    const said = (t) => `${t.method} ${t.path}${t.api === sent.req.api ? "" : ` in ${t.api}`}`;
+    const start = (t) => (e) => { e.stopPropagation(); followTo(t, value, sent); };
+    if (to.length === 1) return el("button", { type: "button", class: "leads", tabindex: "-1", title: said(to[0]), "aria-label": `Follow to ${said(to[0])}`, onclick: start(to[0]) }, icon("go"));
+    let list;
+    const button = el("button", { type: "button", class: "leads", tabindex: "-1", "aria-expanded": "false", title: "What takes it", "aria-label": `${to.length} requests take it`, onclick: (e) => {
+      e.stopPropagation();
+      button.setAttribute("aria-expanded", String(!list));
+      if (list) { list.remove(); list = undefined; return; }
+      list = el("div", { class: "lead-list" }, ...to.map((t) => el("button", { type: "button", onclick: start(t) }, verb(t.method), el("span", { class: "path" }, t.path), t.api !== sent.req.api && el("span", { class: "quiet" }, t.api))));
+      item.append(list);
+      settle(motion, list.children, { step: 20, from: -4, ms: 160 });
+      list.firstChild.focus();
+    } }, icon("go"), String(to.length));
+    return button;
+  }
+
   function answer(got, sent, had) {
     if (got.no) return say(got.no);
     if (got.failed) {
@@ -463,6 +528,9 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     const pill = el("span", { class: `pill ${tone}` }, `${a.status} ${a.reason}`.trim());
     const facts = [took(a.ms), size(a.size), sent.place].filter(Boolean).map((t) => el("span", {}, t));
 
+    const names = tree && holds(tree) ? namesIn(tree) : [];
+    // By name only. Without it the answer is still the answer.
+    const led = names.length ? call("follow", { id: sent.req.id, fields: names }).then((got) => new Map(names.map((f, i) => [leadKey(...f), got[i]]).filter(([, to]) => to?.length)), () => new Map()) : Promise.resolve(new Map());
     const shown = el("div", { class: "shown" });
     const tools = el("div", { class: "tools" });
     const views = {
@@ -472,6 +540,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
         const plain = () => el("pre", { tabindex: "0", "aria-label": "Answer" }, a.text);
         if (!tree || !holds(tree)) { tools.append(copyButton(a.text)); return [plain()]; }
         const looked = jsonTree(tree, { old: had?.tree, motion });
+        led.then((leads) => { if (leads.size) looked.link((name, under, n, item) => lead(leads.get(leadKey(name, under)), n, item, sent)); });
         let soon;
         const filter = el("input", { type: "text", class: "filter", placeholder: "Find in the answer", "aria-label": "Find in the answer", autocomplete: "off", spellcheck: "false", oninput: () => { clearTimeout(soon); soon = setTimeout(() => looked.look(filter.value), 140); } });
         const as = choice({ motion, label: "Shown as", value: "tree", options: [{ key: "tree", label: "Tree" }, { key: "text", label: "Text" }], onpick: (k) => { filter.disabled = k === "text"; body.replaceChildren(k === "text" ? plain() : looked.node); } });

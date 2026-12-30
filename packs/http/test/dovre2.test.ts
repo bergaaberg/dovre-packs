@@ -352,3 +352,14 @@ test("pretty leaves what isn't JSON alone, and changes no value", () => {
   const long = '{"a":1.10,"b":[1e5,true,null,"x:,[]"],"c":{},"d":""}';
   assert.equal(pretty(long).replace(/\n\s*/g, "").replace(/": /g, '":'), long);
 });
+
+test("an answer's ids lead to the requests that take them, asked by name and never kept", async (t) => {
+  const d = await start(t);
+  const ask = async (input: unknown) => (await d.call<{ id: string; gap: string }[][]>("follow", input)).said;
+  const [id, named, none] = await ask({ id: "GET /orders orders-api", fields: [["id"], ["orderId", H], [H, H]] }) as [{ id: string; gap: string }[], unknown[], unknown[]];
+  assert.deepEqual(id.map((x) => [x.id, x.gap]), [[ONE, "orderId"], ["DELETE /orders/{orderId} orders-api", "orderId"], [REFUND, "orderId"]]);
+  assert.deepEqual([named.length, none.length], [3, 0]);
+  for (const bad of [undefined, null, [], { fields: "id" }]) assert.deepEqual(await ask(bad), []);
+  assert.equal(d.got.length, 0, "nothing is sent by asking");
+  assert.equal((await recentActions(d.db)).length, 0);
+});

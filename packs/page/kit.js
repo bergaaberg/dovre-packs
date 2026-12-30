@@ -22,7 +22,7 @@ const ICONS = {
   search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10ZM10.6 10.6 14 14",
   copy: "M6 6V3.5A1.5 1.5 0 0 1 7.5 2h5A1.5 1.5 0 0 1 14 3.5v5A1.5 1.5 0 0 1 12.5 10H10M3.5 6h5A1.5 1.5 0 0 1 10 7.5v5A1.5 1.5 0 0 1 8.5 14h-5A1.5 1.5 0 0 1 2 12.5v-5A1.5 1.5 0 0 1 3.5 6Z",
   check: "M3 8.5 6.5 12 13 4.5", x: "M4 4l8 8M12 4l-8 8", plus: "M8 3v10M3 8h10", right: "M6 3.5 10.5 8 6 12.5", stop: "M4.5 4.5h7v7h-7z",
-  again: "M13.5 8A5.5 5.5 0 1 1 11.8 4M13.5 2v3h-3", back: "M10 3.5 5.5 8 10 12.5",
+  go: "M3 8h9.5M8.5 4l4 4-4 4", again: "M13.5 8A5.5 5.5 0 1 1 11.8 4M13.5 2v3h-3", back: "M10 3.5 5.5 8 10 12.5",
   table: "M2.5 3.5h11v9h-11zM2.5 6.5h11M6.5 6.5v6", play: "M5 3.5v9l7-4.5z", key: "M8.500 10.500a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM7.700 8.300 13.500 2.500M10.500 5.500l2 2",
 };
 function icon(name) {
@@ -341,6 +341,16 @@ function jsonNodes(text) {
   }
   try { return value(0); } catch { return undefined; }
 }
+/** The names in an answer, each once with the name of what it's in. No values. */
+function namesIn(root, max = 300) {
+  const seen = new Map();
+  (function walk(n, name, under, inList) {
+    if (seen.size >= max) return;
+    if (holds(n)) for (const [k, kid] of n.kids) walk(kid, k, inList ? under : name, n.kind === "arr");
+    else if (typeof (inList ? under : name) === "string") { const f = inList ? [under] : under === undefined ? [name] : [name, under]; seen.set(JSON.stringify(f), f); }
+  })(root);
+  return [...seen.values()];
+}
 const holds = (n) => n?.kind === "obj" || n?.kind === "arr";
 /** What a child was last time: by name, by its own id in a list where all have one, or by place. */
 function before(old, node) {
@@ -372,6 +382,7 @@ function jsonTree(root, { old, motion }) {
   const note = el("p", { class: "tree-said", role: "status" });
   let left = OPENED;
   let looking = "";
+  let linked; // What a value leads to, as an element, once that's known.
 
   const has = (n, name, q) => String(name).toLowerCase().includes(q) || n.s.toLowerCase().includes(q);
   const marked = (text, kind) => {
@@ -380,7 +391,8 @@ function jsonTree(root, { old, motion }) {
   };
   const sum = (n) => (n.kids.length ? `${n.kind === "obj" ? "{" : "["} ${n.kids.length} ${n.kind === "obj" ? "}" : "]"}` : n.kind === "obj" ? "{}" : "[]");
 
-  function row(name, n, prev, depth, inList) {
+  // `under` is the name of what it's in; in a list, the list's.
+  function row(name, n, prev, depth, inList, under) {
     const branch = holds(n) && n.kids.length > 0;
     const differs = old && n.s !== prev?.s;
     const label = name === undefined ? undefined : inList ? el("span", { class: "t-at" }, String(name)) : marked(String(name), "key");
@@ -399,15 +411,17 @@ function jsonTree(root, { old, motion }) {
       else take(item);
     });
     item.value = n;
+    item.link = () => { const to = !branch && !holds(n) && linked?.(inList ? under : name, inList ? undefined : under, n, item); if (to) line.append(to); };
+    item.link();
     if (branch) {
-      item.fill = () => kids(n, prev, depth + 1);
+      item.fill = () => kids(n, prev, depth + 1, inList ? under : name);
       const wants = depth === 0 || looking || (left >= n.kids.length && n.kids.length <= PAGE && depth < 6);
       item.setAttribute("aria-expanded", "false");
       if (wants && left > 0) fold(item, true);
     }
     return item;
   }
-  function kids(n, prev, depth) {
+  function kids(n, prev, depth, under) {
     const group = el("div", { role: "group" });
     const was = before(prev, n);
     const shown = looking ? n.kids.filter(([name, k]) => has(k, name, looking)) : n.kids;
@@ -417,7 +431,7 @@ function jsonTree(root, { old, motion }) {
     const more = () => {
       const part = list.slice(from, (from += PAGE));
       left -= part.length;
-      const rows = part.map((k) => row(k[0], k[1], was(k), depth, n.kind === "arr"));
+      const rows = part.map((k) => row(k[0], k[1], was(k), depth, n.kind === "arr", under));
       group.append(...rows);
       if (from < list.length) {
         const button = el("button", { type: "button", class: "small", onclick: () => { button.remove(); settle(motion, more()); } }, `Show ${Math.min(PAGE, list.length - from)} more of ${list.length - from}`);
@@ -460,11 +474,16 @@ function jsonTree(root, { old, motion }) {
   node.addEventListener("keydown", (e) => {
     const item = e.target.closest?.("[role=treeitem]");
     if (!item || e.ctrlKey || e.metaKey || e.altKey) return;
+    // A button in it takes its own keys. The way back to its row is the way in, turned around.
+    if (e.target.closest("button")) {
+      if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); focus(item); }
+      return;
+    }
     const all = [...node.querySelectorAll("[role=treeitem]")], i = all.indexOf(item);
     const open = item.getAttribute("aria-expanded");
     const to = { ArrowDown: all[i + 1], ArrowUp: all[i - 1], Home: all[0], End: all.at(-1) };
     if (e.key in to) { if (to[e.key]) focus(to[e.key]); }
-    else if (e.key === "ArrowRight") { if (open === "false") fold(item, true, true); else if (open) focus(all[i + 1]); }
+    else if (e.key === "ArrowRight") { if (open === "false") fold(item, true, true); else if (open) focus(all[i + 1]); else item.querySelector(".leads")?.focus(); }
     else if (e.key === "ArrowLeft") { if (open === "true") fold(item, false); else { const up = item.parentElement.closest("[role=treeitem]"); if (up) focus(up); } }
     else if (e.key === "Enter" || e.key === " ") { if (open) fold(item, open === "false", true); else take(item); }
     else return;
@@ -480,6 +499,8 @@ function jsonTree(root, { old, motion }) {
   draw();
   return {
     node: el("div", { class: "tree-box" }, node, note),
+    /** `to(name, under, node, item)` gives what a value leads to, for what's shown and what will be. */
+    link(to) { linked = to; for (const item of node.querySelectorAll("[role=treeitem]")) item.link(); },
     look(q) { looking = q.trim().toLowerCase(); draw(); },
     all(open) {
       if (!open) for (const x of node.querySelectorAll('[role=treeitem] [aria-expanded="true"]')) fold(x, false);

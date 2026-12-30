@@ -1,5 +1,11 @@
 # http
 
+## 1.7.0 — 2026-12-29
+
+- On Dovre 2.0, an id in an answer leads on: press the arrow beside it, and the request that takes it opens filled in, in any of your APIs. One that only reads is sent right away. The back button goes to the answer you came from. It goes by names, such as `customerId` or an `id` in `customer`.
+- A gap that's only called `id` is no longer filled in with an id typed for something else.
+- In an answer, Enter on `Show 100 more` works.
+
 ## 1.6.0 — 2026-12-29
 
 - On Dovre 2.0, a wait shows when it takes more than a quarter of a second: faint cards where your APIs will be, and a moving line under the search field while it finds or opens a request.
