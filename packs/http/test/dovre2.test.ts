@@ -1,6 +1,6 @@
 /** The HTTP client on Dovre 2.0's contract, in its real app, against a made-up API on this machine: found, filled in, sent there or to test and nowhere else, and never logged. */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import { recentActions, startPacks } from "dovre/canary/sdk-testing.ts";
 import { HOSTILE as H } from "dovre/pack-testing.ts";
-import { createHttpPack2, isPasted, type Listed, type Opened, type Outcome } from "../dovre2.ts";
+import { type Back, createHttpPack2, isPasted, type KeptRow, type Listed, type Opened, type Outcome, type SentRow } from "../dovre2.ts";
 import { addressesOf, findApis, prefixOf, search } from "../found.ts";
 import { createSend, loopback, MAX_ANSWER, pretty, type Request, type Send } from "../wire.ts";
 
@@ -67,7 +67,7 @@ function folder(t: TestContext, files: Record<string, string>) {
 }
 const settings = (origin: string) => JSON.stringify({ profiles: { api: { applicationUrl: origin, environmentVariables: { Db: `Password=${SECRET}` } } } });
 
-async function start(t: TestContext, o: { spec?: unknown; local?: string; descriptions?: Record<string, string>; onTest?: (r: Request) => Awaited<ReturnType<Send>>; now?: () => number } = {}) {
+async function start(t: TestContext, o: { spec?: unknown; local?: string; descriptions?: Record<string, string>; onTest?: (r: Request) => Awaited<ReturnType<Send>>; now?: () => number; keep?: string } = {}) {
   const { got, origin } = await api(t);
   const dir = folder(t, {
     "orders-api/.git/HEAD": "", "orders-api/src/openapi.json": `\ufeff${JSON.stringify(o.spec ?? SPEC)}`, "orders-api/src/Api/Properties/launchSettings.json": settings(o.local ?? origin),
@@ -78,7 +78,7 @@ async function start(t: TestContext, o: { spec?: unknown; local?: string; descri
   const real = createSend({ timeoutMs: 400 });
   const toTest: Request[] = [];
   const pack = createHttpPack2({
-    dir, test: { "Orders-API": "https://orders.test.example.com" }, testOrigins: ["https://other.test.example.com"], descriptions: o.descriptions,
+    dir, test: { "Orders-API": "https://orders.test.example.com" }, testOrigins: ["https://other.test.example.com"], descriptions: o.descriptions, keep: o.keep,
     send: async (r, how) => {
       if (loopback(r.url.hostname)) return real(r, how);
       toTest.push(r);
@@ -362,4 +362,114 @@ test("an answer's ids lead to the requests that take them, asked by name and nev
   for (const bad of [undefined, null, [], { fields: "id" }]) assert.deepEqual(await ask(bad), []);
   assert.equal(d.got.length, 0, "nothing is sent by asking");
   assert.equal((await recentActions(d.db)).length, 0);
+});
+
+test("what was sent today comes back with its answer, and is in no log, page or file", async (t) => {
+  let at = new Date(2026, 5, 1, 12).getTime();
+  const keep = join(folder(t, {}), "http");
+  const d = await start(t, { keep, now: () => at });
+  const list = async () => (await d.call<SentRow[]>("sent", undefined)).said;
+  const again = async (n: unknown) => (await d.call<Back & { no?: string }>("again", n)).said;
+  const headers = `Authorization: Bearer ${SECRET}`;
+  await d.get({ id: ONE, where: "local", path: { orderId: "9" }, headers });
+  await d.sendIt({ id: REFUND, where: "test", path: { orderId: "a/b" }, headers, body: '{"reason":"x"}' });
+  await d.get({ id: ONE, where: "local", path: {} });
+  await d.get({ method: "GET", url: `${d.origin}/zip?q=1`, headers: "X-A: 1" });
+  await d.sendIt({ method: "POST", url: "http://localhost:1/x", headers: "", body: "b" });
+  assert.deepEqual((await list()).map((x) => [x.method, x.line, x.where, x.status ?? x.failed]), [
+    ["POST", "/x", "", "Nothing answers there."], ["GET", "/zip?q=1", "", 200], ["POST", "/v2/orders/a%2Fb/refund", "test", 200], ["GET", "/v2/orders/9", "local", 200],
+  ], "the one that was refused was never sent");
+  assert.ok(!JSON.stringify(await list()).includes(SECRET), "the list has no headers or answers");
+  const [, zip, refund, one] = await list();
+  const back = await again(one!.n);
+  assert.deepEqual([back.opened.id, back.where, back.filled.path, back.filled.headers, back.sent!.at], [ONE, "local", { orderId: "9" }, headers, at]);
+  assert.match((back.sent!.outcome as { answer: { text: string } }).answer.text, /12345678901234567890/);
+  assert.equal((await again(refund!.n)).filled.body, '{"reason":"x"}');
+  assert.equal((await again(zip!.n)).opened.path, `${d.origin}/zip?q=1`);
+  assert.equal(d.got.length, 2, "nothing is sent by opening one");
+  for (const bad of [0, "1", null, {}]) assert.ok((await again(bad)).no);
+  const pages = JSON.stringify([d.lines, await recentActions(d.db, 20), [...d.host.current().values()]]);
+  for (const s of [SECRET, "a%2Fb", "12345678901234567890"]) assert.ok(!pages.includes(s), s);
+  assert.ok(!existsSync(keep), "nothing's on disk until something is kept");
+  at += 86_400_000;
+  assert.deepEqual(await list(), []);
+  assert.ok((await again(one!.n)).no);
+});
+
+test("a request is kept as a file, without what signs anyone in, and opens as it was", async (t) => {
+  const keep = join(folder(t, {}), "http");
+  const d = await start(t, { keep });
+  const keepIt = async (input: object) => (await d.call<{ id: string; hash: string; name: string; left: string[]; no?: string }>("keep", input)).said;
+  const reopen = async (id: unknown) => (await d.call<Back & { no?: string }>("reopen", id)).said;
+  const file = (id: string) => readFileSync(join(keep, `${id}.http`), "utf8");
+  const k = await keepIt({ id: REFUND, where: "test", path: { orderId: "a/b 9" }, headers: `Authorization: Bearer ${SECRET}\nX-Trace: 7`, body: `{\n  "amount": 12345678901234567890,\n  "password": "${SECRET}"\n}`, name: "Refund, \n### twice" });
+  assert.deepEqual([k.id, k.name, k.left], ["refund-twice", "Refund, ### twice", ["Authorization", "password"]]);
+  assert.equal(file(k.id), `### Refund, ### twice\n# @from ${REFUND}\nPOST https://orders.test.example.com/v2/orders/a%2Fb%209/refund\nContent-Type: application/json\nAuthorization:\nX-Trace: 7\n\n{\n  "amount": 12345678901234567890,\n  "password": ""\n}\n`);
+  const back = await reopen(k.id);
+  assert.deepEqual([back.opened.id, back.where, back.filled, back.kept!.name], [REFUND, "test", { path: { orderId: "a/b 9" }, query: {}, headers: "Content-Type: application/json\nAuthorization:\nX-Trace: 7", body: '{\n  "amount": 12345678901234567890,\n  "password": ""\n}' }, k.name]);
+
+  // Half filled in, a query, a form, and a pasted one.
+  const half = await keepIt({ id: "GET /orders orders-api", where: "local", query: { status: "a&b", nope: "1" }, headers: "" });
+  assert.deepEqual((await reopen(half.id)).filled.query, { status: "a&b" });
+  assert.deepEqual((await reopen((await keepIt({ id: ONE, where: "local", path: {}, headers: "" })).id)).filled.path, { orderId: "" });
+  const form = await keepIt({ id: "POST /login orders-api", where: "local", headers: "", body: `user=Å & b\npass=${SECRET}` });
+  assert.deepEqual([form.left, (await reopen(form.id)).filled.body], [["pass"], "user=Å & b\npass="]);
+  const pasted = await keepIt({ method: "POST", url: `${d.origin}/x?api_key=${SECRET}&n=1`, headers: "", body: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc and more" });
+  assert.deepEqual([(await reopen(pasted.id)).opened.path, (await reopen(pasted.id)).filled.body], [`${d.origin}/x?api_key=&n=1`, " and more"]);
+  assert.ok((await keepIt({ method: "GET", url: "https://elsewhere.example/", headers: "" })).no);
+  assert.ok(!readdirSync(keep).some((f) => file(f.slice(0, -5)).includes(SECRET)));
+
+  // The same name again is another file, and saving over one needs it to be as it was.
+  assert.equal((await keepIt({ id: REFUND, path: {}, headers: "", name: "Refund twice" })).id, "refund-twice-2");
+  const over = await keepIt({ id: REFUND, path: { orderId: "1" }, headers: "", name: "Mine", kept: k });
+  assert.deepEqual([over.id, over.no], [k.id, undefined]);
+  assert.match((await keepIt({ id: REFUND, path: {}, headers: "", kept: k })).no!, /changed/);
+  for (const id of ["../x", "..", "nope", 1, null]) { assert.ok((await reopen(id)).no); assert.ok((await keepIt({ id: ONE, headers: "", kept: { id, hash: k.hash } })).no); }
+
+  // Dovre's own pages have its name and place, and no value.
+  const pages = JSON.stringify([d.lines, await recentActions(d.db, 40), [...d.host.current().values()]]);
+  assert.match(pages, /Mine/);
+  for (const s of [SECRET, "a%2Fb", "status=", "/x?", "refund twice?"]) assert.ok(!pages.includes(s), s);
+});
+
+test("a kept request can be renamed, taken out and put back, and a file of somebody's own opens too", async (t) => {
+  const keep = folder(t, {
+    "own.http": `\ufeff// mine\r\n### ${H.replace(/[\r\n]/g, " ")}\r\n# @from GET /orders/{orderId} orders-api\r\nGET http://localhost:9999/elsewhere/orders/77?limit=2 HTTP/1.1\r\nX-Trace: 1\r\n`,
+    "moved.http": "### Moved\n# @from GET /old/{id} orders-api\nGET http://localhost:1/old/5\n", "far.http": "GET https://elsewhere.example/\n", "junk.http": "hello\n", "other.txt": "GET http://localhost/\n",
+  });
+  const d = await start(t, { keep });
+  const list = async () => (await d.call<KeptRow[]>("kept", undefined)).said;
+  const call = async (name: string, input: unknown) => (await d.call<any>(name, input)).said;
+  assert.deepEqual((await list()).map((k) => k.id).sort(), ["far", "junk", "moved", "own"]);
+  assert.ok((await list()).find((k) => k.id === "junk")!.problem);
+  const own = await call("reopen", "own") as Back;
+  assert.deepEqual([own.opened.id, own.where, own.filled.path, own.filled.query], [ONE, "local", { orderId: "77" }, { limit: "2" }]);
+  const moved = await call("reopen", "moved") as Back;
+  assert.deepEqual([moved.opened.id, moved.opened.path, moved.opened.notes.length], [undefined, "http://localhost:1/old/5", 1]);
+  assert.match((await call("reopen", "far")).no, /isn't known to be test/);
+  const page = await (await d.get2("packs http")).text();
+  assert.ok(!page.includes(H));
+
+  const named = await call("name", { id: "moved", hash: moved.kept!.hash, name: "  Another\nname " });
+  assert.deepEqual([named.id, named.name], ["moved", "Another name"]);
+  assert.match(readFileSync(join(keep, "moved.http"), "utf8"), /^### Another name\n# @from GET \/old/);
+  assert.ok((await call("name", { id: "moved", hash: moved.kept!.hash, name: "Late" })).no);
+  assert.deepEqual(await call("remove", "moved"), {});
+  assert.ok((await call("remove", "moved")).no);
+  const back = await call("restore", "moved");
+  assert.equal((await call("reopen", back.id)).kept.name, "Another name");
+  assert.ok((await call("restore", "moved")).no);
+
+  // Everywhere else it takes two presses.
+  const record = [...d.host.current().values()].find((v) => v.title === "Another name")!;
+  const a = record.actions!.find((x) => x.id === "forget")!;
+  await d.act({ command: record.command, actionId: a.id, op: a.op, version: a.version });
+  assert.ok(!(await list()).some((k) => k.name === "Another name"));
+});
+
+test("without a folder nothing can be kept", async (t) => {
+  const d = await start(t);
+  assert.equal((await d.open({ id: ONE })).keeps, undefined);
+  assert.ok((await d.call<{ no?: string }>("keep", { id: ONE, headers: "" })).said.no);
+  assert.deepEqual((await d.call("kept", undefined)).said, []);
 });

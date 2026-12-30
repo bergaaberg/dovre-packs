@@ -1,7 +1,7 @@
 /**
  * The HTTP pack's page (../dovre2.ts), run by Dovre in the pack's part of it, after ../../page/kit.js.
- * Everything shown goes in as text. What's typed and answered is in this page's memory only, and goes
- * with it. The one thing the browser keeps is whether it was this machine or test.
+ * Everything shown goes in as text. What's typed is in this page's memory only, until it's sent or kept.
+ * The one thing the browser keeps is whether it was this machine or test.
  */
 const PLACES = { local: "This machine", test: "Test" };
 const SAFE = new Set(["GET", "HEAD"]);
@@ -208,22 +208,48 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   // ── Before anything's open ──
   const home = el("div", { class: "home" });
   let homeSaid = "";
+  let drawing = 0;
+  const ROWS = 6;
+  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  /** Requests to open again, the first few of them until the rest are asked for. */
+  function rowsOf(title, list, row) {
+    const body = el("div", { class: "rows" }, ...list.slice(0, ROWS).map(row));
+    const more = list.length > ROWS && el("button", { type: "button", class: "small", onclick: () => {
+      const rest = list.slice(ROWS).map(row);
+      more.remove();
+      body.append(...rest);
+      settle(motion, rest, { step: 12 });
+      rest[0].focus();
+    } }, `Show all ${list.length}`);
+    return el("section", { class: "had", "aria-label": title }, el("div", { class: "panel-head" }, el("h3", {}, title)), body, more);
+  }
+  const keptRow = (k) => el("button", { type: "button", class: "row", disabled: Boolean(k.problem), onclick: () => reopen("reopen", k.id) },
+    el("span", { class: "row-top" }, el("strong", {}, k.name), k.api && el("small", {}, k.api)),
+    k.problem ? el("small", { class: "warn" }, k.problem) : el("span", { class: "row-in" }, verb(k.method), el("span", { class: "path" }, k.line)));
+  const sentRow = (x) => el("button", { type: "button", class: "row", onclick: () => reopen("again", x.n) },
+    el("span", { class: "row-in" }, verb(x.method), el("span", { class: "path" }, x.line)),
+    el("span", { class: "row-top" }, el("small", { class: x.failed || x.status >= 400 ? "bad" : x.status < 300 ? "good" : "" }, x.failed ?? String(x.status)), el("small", {}, [clock(x.at), x.api, x.where && PLACES[x.where]].filter(Boolean).join(" · "))));
+
   async function drawHome(settled) {
-    let apis;
+    const mine = ++drawing;
+    let apis, kept, sent, bad;
     const off = later(() => { if (!homeSaid && !signal.aborted) home.replaceChildren(el("div", { class: "panel-head" }, el("h3", {}, "Your APIs")), ghosts("Looking for your APIs", "apis", ...shapes(6, "api-card", "", "thin", "thin"))); });
     try {
-      apis = await call("apis");
+      [apis, kept, sent] = await Promise.all([call("apis"), call("kept").catch((err) => { bad = err.message; return []; }), call("sent")]);
     } catch (err) {
       off();
       if (!signal.aborted && !homeSaid) home.replaceChildren(el("p", { class: "problem", role: "alert" }, err.message));
       return;
     }
     off();
-    const said = JSON.stringify(apis);
+    if (mine !== drawing || signal.aborted) return;
+    const said = JSON.stringify([apis, kept, sent, bad]);
     if (said === homeSaid) return;
     homeSaid = said;
     const again = el("button", { type: "button", class: "small", onclick: lookAgain }, icon("again"), "Look again");
     home.replaceChildren(
+      ...(bad ? [el("p", { class: "problem", role: "alert" }, `The kept requests can't be read. ${bad}`)] : []),
+      ...(kept.length || sent.length ? [el("div", { class: "hads" }, kept.length > 0 && rowsOf("Kept", kept, keptRow), sent.length > 0 && rowsOf("Sent today", sent, sentRow))] : []),
       el("div", { class: "panel-head" }, el("h3", {}, apis.length ? "Your APIs" : "No APIs found"), el("div", { class: "end" }, again)),
       apis.length ? el("div", { class: "apis" }, ...apis.map((a) => el("button", { type: "button", class: "api-card", disabled: !a.count, title: a.problem, onclick: () => { find.value = `${a.name} `; find.focus(); looking = look(); } },
         el("strong", {}, a.name),
@@ -231,7 +257,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
         a.problem ? el("small", { class: "warn" }, a.count ? "Description not up to date" : a.problem) : el("small", {}, [a.local && "This machine", a.test && "Test"].filter(Boolean).join(" · ") || "No known address"))))
         : el("p", { class: "quiet" }, "There are no OpenAPI files in the checkouts. A URL or a curl in the field above works all the same."),
     );
-    if (settled) settle(motion, home.querySelectorAll(".api-card"), { step: 18 });
+    if (settled) settle(motion, home.querySelectorAll(".row, .api-card"), { step: 18 });
   }
   async function lookAgain(e) {
     const button = e.currentTarget;
@@ -267,7 +293,21 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     trail = [];
     become(got, what);
   }
-  /** Has the page be about `got`. `fill` is for what's known for its gaps. */
+  /** One that was kept, or sent today with its answer: as it was then, to the last header. */
+  async function reopen(name, which) {
+    opening?.abort();
+    const mine = (opening = new AbortController());
+    let got;
+    try { got = await during(box, call(name, which, { signal: mine.signal })); } catch (err) { got = { no: err.message }; }
+    if (mine.signal.aborted || signal.aborted) return;
+    if (got.no) { homeSaid = ""; drawHome(); return say(got.no); }
+    trail = [];
+    if (got.where) where = got.where;
+    const map = (o) => new Map(Object.entries(o));
+    become(got.opened, { id: which }, { ...got.filled, path: map(got.filled.path), query: map(got.filled.query), kept: got.kept });
+    if (got.sent) answer(got.sent.outcome, sentNow(), undefined, got.sent.at);
+  }
+  /** Has the page be about `got`. `fill` is what's known for it: its gaps, or all of it when it was kept or sent. */
   function become(got, what, fill) {
     sending?.abort();
     keepHeaders();
@@ -295,7 +335,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     trail = [...trail.slice(-19), { req, form, where, ask: [...ask.childNodes], result: [...result.childNodes] }];
     // An id from test is test's.
     if (from.place) where = from.where;
-    become(got, { id: to.id }, new Map([[to.gap, value]]));
+    become(got, { id: to.id }, { path: new Map([[to.gap, value]]) });
     if (SAFE.has(req.method) && ![...form.gaps, ...form.query.filter((q) => q.required)].some((x) => !x.input.value.trim())) submit();
   }
   /** One step back along what was followed, to the answer that was there. */
@@ -321,7 +361,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     work.hidden = true;
     home.hidden = false;
     drawHome();
-    settle(motion, home.querySelectorAll(".api-card"), { step: 12 });
+    settle(motion, home.querySelectorAll(".row, .api-card"), { step: 12 });
     find.focus();
   }
   /** Said beside what was open, which is left as it was. */
@@ -346,7 +386,9 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     // Typed for the last request, and asked for by this one too.
     const before = new Map([...(form?.gaps ?? []).map((x) => [gapKey(drawnFor, x.name), x.input.value]), ...(form?.query ?? []).map((x) => [x.name, x.input.value])]);
     drawnFor = req;
-    const known = (name, gap) => (gap && fill?.get(name)) ?? before.get(gap ? gapKey(req, name) : name) ?? "";
+    // One that comes back has its own headers, and nothing from what was open.
+    const whole = fill?.headers !== undefined;
+    const known = (name, gap) => (gap ? fill?.path : fill?.query)?.get(name) ?? (whole ? "" : undefined) ?? before.get(gap ? gapKey(req, name) : name) ?? "";
     const input = (i, more, gap) => ({ name: i.name, about: i.about, required: i.required, input: el("input", { type: "text", value: known(i.name, gap), title: i.about || i.name, autocomplete: "off", spellcheck: "false", oninput: (e) => e.target.removeAttribute("aria-invalid"), ...more }) });
     const gaps = req.gaps.map((g) => input(g, { class: "gap", placeholder: g.name, "aria-label": g.name }, true));
     const fit = (x) => { x.input.style.width = `${Math.min(Math.max(x.input.value.length, x.name.length) + 4, 44)}ch`; };
@@ -363,37 +405,116 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     });
     const base = el("span", { class: "base" });
 
-    const given = pairsOf(req.headers, ":");
+    const given = pairsOf(whole ? fill.headers : req.headers, ":");
     const kept = typedFor.get(apiOf()) ?? [];
     const headers = rows({ motion, sign: ":", what: "Header", known: [...new Set([...given.map(([n]) => n), ...kept.map(([n]) => n), ...HEADERS])] });
     headers.fill([
       ...given.map((pair) => { const k = !pair[1] && kept.find(([n]) => same(n, pair[0])); return k ? { pair: k, kept: true } : { pair }; }),
-      ...kept.filter(([n]) => !given.some(([g]) => same(g, n))).map((pair) => ({ pair, kept: true })),
+      ...(whole ? [] : kept).filter(([n]) => !given.some(([g]) => same(g, n))).map((pair) => ({ pair, kept: true })),
     ]);
-    const signIn = req.signIn && !kept.some(([n]) => /auth|cookie|key|token|impostor/i.test(n))
+    const signIn = req.signIn && ![...kept, ...given.filter(([, v]) => v)].some(([n]) => /auth|cookie|key|token|impostor/i.test(n))
       && el("div", { class: "ask-in" }, icon("key"), el("span", {}, "Its description asks for a sign-in."), el("button", { type: "button", class: "small", onclick: () => { signIn.remove(); headers.want("Authorization", "Bearer "); } }, "Add one"));
 
     const backTo = trail.length ? `Back to ${trail.at(-1).req.method} ${trail.at(-1).req.path}` : "Back to the APIs";
     const button = el("button", { type: "submit", class: "primary send" }, icon("play"), el("span", {}, "Send"), el("kbd", {}, runKeys()));
     form = { gaps, query, headers, base, button, body: undefined };
+    const keeping = req.keeps && keeper(form, fill?.kept);
     ask.replaceChildren(el("form", { class: "panel", onsubmit: (e) => { e.preventDefault(); sending ? sending.abort() : submit(); }, onkeydown: (e) => { if (isRun(e)) { e.preventDefault(); if (!sending) submit(); } } },
       el("div", { class: "line" },
-        el("div", { class: "line-top" }, el("button", { type: "button", class: "bare", "aria-label": backTo, title: backTo, onclick: back }, icon("back")), verb(req.method), el("span", { class: "quiet" }, [req.api, req.about].filter(Boolean).join(" · ")), button),
-        el("div", { class: "address" }, base, ...path)),
+        el("div", { class: "line-top" }, el("button", { type: "button", class: "bare", "aria-label": backTo, title: backTo, onclick: back }, icon("back")), verb(req.method), el("span", { class: "quiet" }, [req.api, req.about].filter(Boolean).join(" · ")), keeping && keeping.button, button),
+        el("div", { class: "address" }, base, ...path), keeping && keeping.line),
       query.length > 0 && el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Query")),
         ...query.map((q) => el("label", { class: "asked" }, el("span", { class: "asked-name" }, q.name, q.required && el("i", { title: "Needed" }, "*")), q.input, q.about && el("small", {}, q.about)))),
-      bodyPart(),
+      bodyPart(fill?.body),
       el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Headers"), el("small", { class: "quiet" }, "One without a value isn't sent")), signIn, headers.node),
       ...req.notes.map((n) => el("p", { class: "quiet part" }, n)),
     ));
     go(where);
   }
 
-  function bodyPart() {
+  /** The button that keeps what's in `mine`, and the line that says it's kept, with its name to change. */
+  function keeper(mine, kept) {
+    const label = el("span", {});
+    const button = el("button", { type: "button", class: "keep", onclick: keep }, icon("keep"), label);
+    const name = el("input", { type: "text", class: "kept-name", "aria-label": "Its name", autocomplete: "off", spellcheck: "false", maxlength: "120", onchange: rename,
+      // Enter is for the name, and doesn't send.
+      onkeydown: (e) => { if (e.key === "Enter" && !isRun(e)) { e.preventDefault(); rename(); } } });
+    const said = el("small", { role: "status" });
+    const out = el("button", { type: "button", class: "small", onclick: remove }, "Take out");
+    const undo = el("button", { type: "button", class: "small", onclick: restore }, "Undo");
+    const line = el("div", { class: "kept-line", hidden: true });
+    let gone;
+    let busy = Promise.resolve();
+
+    function show(text = "", problem = false) {
+      label.textContent = kept ? "Save" : "Keep";
+      button.title = kept ? "Keep it as it is now, in place of what's kept" : "Keep it in Dovre on this machine";
+      said.textContent = text;
+      said.className = problem ? "bad" : "";
+      line.hidden = !kept && !gone && !text;
+      if (kept && document.activeElement !== name) name.value = kept.name;
+      const parts = [kept && name, said, kept && out, !kept && gone && undo].filter(Boolean);
+      if (parts.length !== line.children.length || parts.some((p, i) => p !== line.children[i])) { line.replaceChildren(...parts); motion.animate(line, [{ opacity: 0 }, { opacity: 1 }], 200); }
+    }
+    /** One at a time: each needs what the one before it left. */
+    const turn = (fn) => (busy = busy.then(async () => {
+      button.disabled = true;
+      try { await fn(); } catch (err) { show(err.message, true); }
+      button.disabled = false;
+    }));
+    function keep() {
+      return turn(async () => {
+        if (form !== mine) return;
+        const nameless = mine.headers.nameless ?? mine.body?.nameless;
+        if (nameless) { nameless.focus(); nudge(motion, nameless); return show("One of the values has no name.", true); }
+        const was = kept;
+        const got = await during(line.parentElement, call("keep", { ...asked(mine), where, name: was ? name.value : "", ...(was ? { kept: { id: was.id, hash: was.hash } } : {}) }));
+        if (got.no) return show(got.no, true);
+        kept = got;
+        gone = undefined;
+        show([was ? "Saved." : "Kept in Dovre on this machine.", got.left.length && `Left out, as it can sign you in: ${got.left.join(", ")}.`].filter(Boolean).join(" "));
+      });
+    }
+    function rename() {
+      return turn(async () => {
+        if (!kept || name.value.trim() === kept.name) return;
+        if (!name.value.trim()) { name.value = kept.name; return; }
+        const got = await call("name", { id: kept.id, hash: kept.hash, name: name.value });
+        if (got.no) return show(got.no, true);
+        kept = got;
+        name.value = got.name;
+        show("Renamed.");
+      });
+    }
+    function remove() {
+      return turn(async () => {
+        const got = await call("remove", kept.id);
+        if (got.no) return show(got.no, true);
+        gone = kept;
+        kept = undefined;
+        show("Taken out.");
+        undo.focus();
+      });
+    }
+    function restore() {
+      return turn(async () => {
+        const got = await call("restore", gone.id);
+        if (got.no) return show(got.no, true);
+        kept = { ...gone, ...got };
+        gone = undefined;
+        show("Put back.");
+        name.focus();
+      });
+    }
+    show();
+    return { button, line };
+  }
+
+  function bodyPart(filled) {
     if (!req.body) return "";
     if (req.body.kind === "form") {
       const fields = rows({ motion, sign: "=", what: "Field" });
-      fields.fill(pairsOf(req.body.text, "=").map((pair) => ({ pair })));
+      fields.fill(pairsOf(filled ?? req.body.text, "=").map((pair) => ({ pair })));
       form.body = { get value() { return fields.pairs.map(([n, v]) => `${n}=${v}`).join("\n"); }, focus: () => fields.node.querySelector("input").focus(), get nameless() { return fields.nameless; } };
       return el("div", { class: "part" }, el("div", { class: "panel-head" }, el("h3", {}, "Form")), fields.node);
     }
@@ -402,7 +523,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     const tidy = el("button", { type: "button", class: "small", onclick: () => { const tree = jsonNodes(code.value); if (tree) { code.set(written(tree)); check(); } } }, "Tidy");
     const reset = el("button", { type: "button", class: "small", hidden: true, onclick: () => { code.set(req.body.text); check(); code.input.focus(); } }, icon("again"), "Start over");
     let soon;
-    const code = editor({ value: req.body.text, lang: json ? "json" : undefined, label: "Body", placeholder: json ? "{ }" : "", oninput: () => { clearTimeout(soon); soon = setTimeout(check, 350); } });
+    const code = editor({ value: filled ?? req.body.text, lang: json ? "json" : undefined, label: "Body", placeholder: json ? "{ }" : "", oninput: () => { clearTimeout(soon); soon = setTimeout(check, 350); } });
     const from = req;
     function check() {
       reset.hidden = code.value === from.body.text;
@@ -447,14 +568,21 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   }
   const values = (list) => Object.fromEntries(list.map((x) => [x.name, x.input.value]));
 
+  /** What's in a form, as the pack takes it. */
+  const asked = (f) => ({
+    headers: f.headers.pairs.map(([n, v]) => `${n}: ${v}`).join("\n"), ...(f.body ? { body: f.body.value } : {}),
+    ...(req.id === undefined ? { method: req.method, url: req.path } : { id: req.id, where, path: values(f.gaps), query: values(f.query) }),
+  });
+  const sentNow = () => ({ req, where, place: req.id === undefined ? "" : PLACES[where], key: JSON.stringify([req.method, req.id ?? req.path, where]) });
+
   async function submit() {
     const wrong = missing();
     if (wrong) return say(wrong);
     const mine = (sending = new AbortController());
     const { button } = form;
     const reads = SAFE.has(req.method);
-    const place = req.id === undefined ? "" : PLACES[where];
-    const sent = { req, where, place, key: JSON.stringify([req.method, req.id ?? req.path, where]) };
+    const sent = sentNow();
+    const { place } = sent;
     const had = last.get(sent.key);
     const label = (name, text, stop) => { button.replaceChildren(icon(name), el("span", {}, text), ...(stop ? [] : [el("kbd", {}, runKeys())])); button.classList.toggle("primary", !stop); };
     label("stop", "Stop", true);
@@ -465,10 +593,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     if (result.getBoundingClientRect().top > innerHeight - 120) result.scrollIntoView({ block: "center", behavior: "smooth" });
     let got;
     try {
-      await call(reads ? "get" : "send", {
-        headers: form.headers.pairs.map(([n, v]) => `${n}: ${v}`).join("\n"), ...(form.body ? { body: form.body.value } : {}),
-        ...(req.id === undefined ? { method: req.method, url: req.path } : { id: req.id, where, path: values(form.gaps), query: values(form.query) }),
-      }, { signal: mine.signal, onValue: (v) => { got = v; } });
+      await call(reads ? "get" : "send", asked(form), { signal: mine.signal, onValue: (v) => { got = v; } });
     } catch (err) {
       // Something that changes things and didn't go well ends in an error too, after saying why.
       if (!got) got = mine.signal.aborted ? { failed: "Stopped.", mayHave: !reads } : { failed: err.message, mayHave: !reads };
@@ -482,10 +607,10 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     answer(got, sent, had);
   }
 
-  function failed(got, sent) {
+  function failed(got, sent, at) {
     const toTest = got.down && sent.where === "local" && sent.req.at.test;
     return el("div", { class: "panel answer", role: "alert" },
-      el("div", { class: "head" }, el("span", { class: `pill ${got.failed === "Stopped." ? "" : "bad"}` }, got.failed)),
+      el("div", { class: "head" }, el("span", { class: `pill ${got.failed === "Stopped." ? "" : "bad"}` }, got.failed), at && el("span", { class: "facts" }, `Sent ${clock(at)}`)),
       got.down && sent.where === "local" && sent.req.api && el("p", {}, `${sent.req.api} isn't running on this machine, at ${sent.req.at.local}.`),
       got.mayHave && el("p", {}, "It may have gone through."),
       toTest && el("div", {}, el("button", { type: "button", onclick: () => { go("test"); submit(); } }, "Send it to test instead")));
@@ -513,10 +638,11 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     return button;
   }
 
-  function answer(got, sent, had) {
+  /** `at` is for one from before: when it was sent. */
+  function answer(got, sent, had, at) {
     if (got.no) return say(got.no);
     if (got.failed) {
-      const node = failed(got, sent);
+      const node = failed(got, sent, at);
       result.replaceChildren(node);
       return settle(motion, node.children);
     }
@@ -526,7 +652,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     const tone = a.status < 300 ? "good" : a.status < 400 ? "" : "bad";
     const changed = tree && had?.tree ? changes(tree, had.tree) : undefined;
     const pill = el("span", { class: `pill ${tone}` }, `${a.status} ${a.reason}`.trim());
-    const facts = [took(a.ms), size(a.size), sent.place].filter(Boolean).map((t) => el("span", {}, t));
+    const facts = [at && `Sent ${clock(at)}`, took(a.ms), size(a.size), sent.place].filter(Boolean).map((t) => el("span", {}, t));
 
     const names = tree && holds(tree) ? namesIn(tree) : [];
     // By name only. Without it the answer is still the answer.

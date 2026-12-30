@@ -83,7 +83,7 @@ export function createHttpPack(opts: CreateHttpPackOpts = {}): Pack & { history(
     manifest: {
       api: "2.0",
       db: "raw",
-      version: "1.7.0",
+      version: "1.8.0",
       id: "http",
       name: "HTTP client",
       description: "Send HTTP requests from this machine; saved per repo as .http files, with environments and secrets bound to hosts.",
