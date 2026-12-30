@@ -195,6 +195,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     where = key;
     try { localStorage.setItem(KEPT_PLACE, key); } catch { /* A browser that keeps nothing. */ }
     places.set(key);
+    chain.placed();
     if (!form) return;
     const text = baseText();
     if (form.base.textContent !== text) {
@@ -212,7 +213,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
   const ROWS = 6;
   const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   /** Requests to open again, the first few of them until the rest are asked for. */
-  function rowsOf(title, list, row) {
+  function rowsOf(title, list, row, ...end) {
     const body = el("div", { class: "rows" }, ...list.slice(0, ROWS).map(row));
     const more = list.length > ROWS && el("button", { type: "button", class: "small", onclick: () => {
       const rest = list.slice(ROWS).map(row);
@@ -221,7 +222,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
       settle(motion, rest, { step: 12 });
       rest[0].focus();
     } }, `Show all ${list.length}`);
-    return el("section", { class: "had", "aria-label": title }, el("div", { class: "panel-head" }, el("h3", {}, title)), body, more);
+    return el("section", { class: "had", "aria-label": title }, el("div", { class: "panel-head" }, el("h3", {}, title), end.length > 0 && el("div", { class: "end" }, ...end)), body, more);
   }
   const keptRow = (k) => el("button", { type: "button", class: "row", disabled: Boolean(k.problem), onclick: () => reopen("reopen", k.id) },
     el("span", { class: "row-top" }, el("strong", {}, k.name), k.api && el("small", {}, k.api)),
@@ -230,12 +231,45 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     el("span", { class: "row-in" }, verb(x.method), el("span", { class: "path" }, x.line)),
     el("span", { class: "row-top" }, el("small", { class: x.failed || x.status >= 400 ? "bad" : x.status < 300 ? "good" : "" }, x.failed ?? String(x.status)), el("small", {}, [clock(x.at), x.api, x.where && PLACES[x.where]].filter(Boolean).join(" · "))));
 
+  const chainRow = (c) => el("button", { type: "button", class: "row", disabled: Boolean(c.problem), onclick: () => openChain(c.id) },
+    el("span", { class: "row-top" }, el("strong", {}, c.name), c.draft && el("small", { class: "warn" }, "Not saved")), el("small", { class: c.problem ? "warn" : "" }, c.problem ?? plural(c.steps, "step", "steps")));
+  const chainsPart = (all) => rowsOf("Chains", all, chainRow, el("button", { type: "button", class: "small", onclick: () => showChain() }, icon("plus"), "New chain"));
+  /** Today's, to open one, or to pick the ones a chain is made of. */
+  function sentPart(sent) {
+    const node = el("div", { class: "had-in" });
+    const well = sent.filter((x) => !x.failed && x.status < 400);
+    const open = () => node.replaceChildren(rowsOf("Sent today", sent, sentRow, well.length > 1 && el("button", { type: "button", class: "small", onclick: pick }, "Make a chain of these")));
+    function pick() {
+      // A few are likely all of it, and of many it's for the person to say.
+      const picked = new Set(well.length <= 8 ? well.map((x) => x.n) : []);
+      const make = el("button", { type: "button", class: "small primary", onclick: async () => {
+        make.disabled = true;
+        let got;
+        try { got = await call("chain-of", [...picked]); } catch (err) { got = { no: err.message }; }
+        if (got.no) return say(got.no);
+        showChain(got.chain);
+      } });
+      const count = () => { make.textContent = `Make a chain of ${picked.size}`; make.disabled = !picked.size; };
+      const row = (x) => {
+        const button = el("button", { type: "button", class: "row pick", "aria-pressed": String(picked.has(x.n)), onclick: () => { picked.has(x.n) ? picked.delete(x.n) : picked.add(x.n); button.setAttribute("aria-pressed", String(picked.has(x.n))); count(); } }, icon("check"), el("span", { class: "row-in" }, verb(x.method), el("span", { class: "path" }, x.line)));
+        return button;
+      };
+      count();
+      node.replaceChildren(rowsOf("Sent today, the ones to use", well, row, el("button", { type: "button", class: "small", onclick: () => { open(); node.querySelector("button").focus(); } }, "Cancel"), make));
+      settle(motion, node.querySelectorAll(".row"), { step: 10, from: 4 });
+      node.querySelector(".row").focus();
+    }
+    open();
+    return node;
+  }
+
   async function drawHome(settled) {
     const mine = ++drawing;
-    let apis, kept, sent, bad;
+    let apis, kept, sent, chains, bad;
     const off = later(() => { if (!homeSaid && !signal.aborted) home.replaceChildren(el("div", { class: "panel-head" }, el("h3", {}, "Your APIs")), ghosts("Looking for your APIs", "apis", ...shapes(6, "api-card", "", "thin", "thin"))); });
     try {
-      [apis, kept, sent] = await Promise.all([call("apis"), call("kept").catch((err) => { bad = err.message; return []; }), call("sent")]);
+      const kept_ = (name) => call(name).catch((err) => { bad = err.message; return []; });
+      [apis, kept, sent, chains] = await Promise.all([call("apis"), kept_("kept"), call("sent"), kept_("chains")]);
     } catch (err) {
       off();
       if (!signal.aborted && !homeSaid) home.replaceChildren(el("p", { class: "problem", role: "alert" }, err.message));
@@ -243,14 +277,17 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     }
     off();
     if (mine !== drawing || signal.aborted) return;
-    const said = JSON.stringify([apis, kept, sent, bad]);
+    // Changed and not saved: in the place of what it's a change to.
+    const drafts = new Map(chain.drafts.map((d) => [d.key, { id: d.key, name: d.name, steps: d.steps, draft: true }]));
+    const linked = [...[...drafts.values()].filter((d) => !chains.some((c) => c.id === d.id)), ...chains.map((c) => drafts.get(c.id) ?? { ...c, steps: c.steps.length })];
+    const said = JSON.stringify([apis, kept, sent, linked, bad]);
     if (said === homeSaid) return;
     homeSaid = said;
     const again = el("button", { type: "button", class: "small", onclick: lookAgain }, icon("again"), "Look again");
     home.replaceChildren(
-      ...(bad ? [el("p", { class: "problem", role: "alert" }, `The kept requests can't be read. ${bad}`)] : []),
-      ...(kept.length || sent.length ? [el("div", { class: "hads" }, kept.length > 0 && rowsOf("Kept", kept, keptRow), sent.length > 0 && rowsOf("Sent today", sent, sentRow))] : []),
-      el("div", { class: "panel-head" }, el("h3", {}, apis.length ? "Your APIs" : "No APIs found"), el("div", { class: "end" }, again)),
+      ...(bad ? [el("p", { class: "problem", role: "alert" }, `What's kept can't be read. ${bad}`)] : []),
+      ...(kept.length || sent.length || linked.length ? [el("div", { class: "hads" }, linked.length > 0 && chainsPart(linked), kept.length > 0 && rowsOf("Kept", kept, keptRow), sent.length > 0 && sentPart(sent))] : []),
+      el("div", { class: "panel-head" }, el("h3", {}, apis.length ? "Your APIs" : "No APIs found"), el("div", { class: "end" }, !linked.length && apis.length > 0 && el("button", { type: "button", class: "small", title: "Requests sent one after another, each with what it needs from the answers before it", onclick: () => showChain() }, icon("plus"), "New chain"), again)),
       apis.length ? el("div", { class: "apis" }, ...apis.map((a) => el("button", { type: "button", class: "api-card", disabled: !a.count, title: a.problem, onclick: () => { find.value = `${a.name} `; find.focus(); looking = look(); } },
         el("strong", {}, a.name),
         el("span", {}, a.count ? plural(a.count, "request", "requests") : "Can't be read"),
@@ -269,6 +306,49 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     homeSaid = "";
     await drawHome();
     if (bad) home.append(el("p", { class: "problem", role: "alert" }, bad));
+  }
+
+  // ── Chains ──
+  const chain = chainView({
+    call, motion, signal, verb, place: () => where, keeps: () => keeps, onclose: () => { home.hidden = false; drawHome(); settle(motion, home.querySelectorAll(".row, .api-card"), { step: 12 }); find.focus(); },
+    openChain, answerNode: plainAnswer,
+    openAlone(got) { trail = []; asItWas(got); },
+    /** The next requests to that API start with who it was, as they do with headers that were typed. */
+    actAs(who) {
+      const lines = pairsOf(who.headers, ":");
+      typedFor.set(who.api, [...(typedFor.get(who.api) ?? []).filter(([n]) => !lines.some(([m]) => same(m, n))), ...lines]);
+      home.hidden = false;
+      drawHome();
+      lone.replaceChildren(el("p", { class: "quiet", role: "status" }, `Requests to ${who.api} now start with ${lines.map(([n]) => n).join(" and ")} from the chain. Take it out of a request's headers to be yourself again.`));
+      find.value = `${who.api} `;
+      find.focus();
+      looking = look();
+    },
+  });
+  let keeps = false;
+  call("keeps").then((got) => { keeps = got; }, () => {});
+  function showChain(got) {
+    lone.replaceChildren();
+    if (req) close();
+    home.hidden = true;
+    chain.make(got);
+  }
+  async function openChain(id) {
+    lone.replaceChildren();
+    let got;
+    try { got = await during(box, chain.open(id)); } catch (err) { got = { no: err.message }; }
+    if (signal.aborted) return;
+    if (got.no) { home.hidden = false; homeSaid = ""; drawHome(); return say(got.no); }
+    home.hidden = true;
+    if (got.where) go(got.where);
+  }
+  /** What a step was answered: the same tree, without what's for one request. */
+  function plainAnswer(got) {
+    if (got.failed) return el("div", {}, el("p", { class: "problem" }, got.failed), got.mayHave && el("p", { class: "quiet" }, "It may have gone through."));
+    const a = got.answer;
+    const tree = a.json && !a.cut ? jsonNodes(a.text) : undefined;
+    return el("div", { class: "part" }, el("div", { class: "panel-head" }, el("span", { class: "facts" }, el("span", {}, took(a.ms)), el("span", {}, size(a.size))), a.text && el("div", { class: "end" }, copyButton(a.text))),
+      a.binary ? el("p", { class: "quiet" }, "Not text, so it isn't shown.") : !a.text ? el("p", { class: "quiet" }, "No body.") : el("div", { class: "shown" }, holds(tree) ? jsonTree(tree, { motion }).node : el("pre", { tabindex: "0", "aria-label": "Answer" }, a.text)));
   }
 
   // ── Fill in ──
@@ -302,14 +382,18 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     if (mine.signal.aborted || signal.aborted) return;
     if (got.no) { homeSaid = ""; drawHome(); return say(got.no); }
     trail = [];
+    asItWas(got);
+    if (got.sent) answer(got.sent.outcome, sentNow(), undefined, got.sent.at);
+  }
+  function asItWas(got) {
     if (got.where) where = got.where;
     const map = (o) => new Map(Object.entries(o));
-    become(got.opened, { id: which }, { ...got.filled, path: map(got.filled.path), query: map(got.filled.query), kept: got.kept });
-    if (got.sent) answer(got.sent.outcome, sentNow(), undefined, got.sent.at);
+    become(got.opened, { id: true }, { ...got.filled, path: map(got.filled.path), query: map(got.filled.query), kept: got.kept });
   }
   /** Has the page be about `got`. `fill` is what's known for it: its gaps, or all of it when it was kept or sent. */
   function become(got, what, fill) {
     sending?.abort();
+    chain.leave();
     keepHeaders();
     req = got;
     if (what.id) find.value = "";
@@ -693,7 +777,7 @@ export default function ({ root, call, signal, onChange, motion: given }) {
     motion.animate(pill, [{ boxShadow: "0 0 0 0 currentColor" }, { boxShadow: "0 0 0 9px transparent" }], 700, 120);
   }
 
-  root.append(el("div", { class: "http" }, el("div", { class: "top" }, box, places.node), lone, home, work));
+  root.append(el("div", { class: "http" }, el("div", { class: "top" }, box, places.node), lone, home, work, chain.node));
   drawHome(true);
   // The blocks around this were read again. What's typed and answered stays, and an open list may be old.
   onChange(() => { if (!list.hidden) look(); if (!home.hidden) drawHome(); });

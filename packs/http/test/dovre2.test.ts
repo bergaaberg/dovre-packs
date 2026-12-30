@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
-import { recentActions, startPacks } from "dovre/canary/sdk-testing.ts";
+import { recentActions, startPacks } from "./app.ts";
 import { HOSTILE as H } from "dovre/pack-testing.ts";
 import { type Back, createHttpPack2, isPasted, type KeptRow, type Listed, type Opened, type Outcome, type SentRow } from "../dovre2.ts";
 import { addressesOf, findApis, prefixOf, search } from "../found.ts";

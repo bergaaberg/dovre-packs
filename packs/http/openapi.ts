@@ -349,3 +349,23 @@ export function specDoc(text: string, method: Method, path: string): SpecDoc | u
     req: opReq(spec, v2, path, item, method, op),
   };
 }
+
+/** What an operation answers when it goes well: the description's example, or a sample of its schema. Undefined when it doesn't say. */
+export function specAnswer(text: string, method: Method, path: string): Json | undefined {
+  const r = read(text);
+  if (!r.ok || !isObj(r.v) || !isObj(r.v.paths) || !Object.hasOwn(r.v.paths, path)) return undefined;
+  const spec = r.v;
+  const item = deref(spec, r.v.paths[path]);
+  const op = isObj(item) ? deref(spec, item[method.toLowerCase()]) : undefined;
+  if (!isObj(op) || !isObj(op.responses)) return undefined;
+  for (const [, raw] of Object.entries(op.responses).filter(([code]) => /^2(\d\d|XX)$/i.test(code)).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const x = deref(spec, raw);
+    if (!isObj(x)) continue;
+    const json = isObj(x.content) ? Object.keys(x.content).find((t) => /^application\/(.+\+)?json\b/i.test(t)) : undefined;
+    const m = json && isObj(x.content) ? deref(spec, x.content[json]) : x;
+    if (!isObj(m) || (m.example === undefined && m.examples === undefined && m.schema === undefined)) continue;
+    const first = isObj(m.examples) ? Object.values(m.examples).map((e) => deref(spec, e)).find(isObj)?.value : undefined;
+    return m.example ?? first ?? sample(spec, m.schema);
+  }
+  return undefined;
+}

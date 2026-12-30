@@ -16,14 +16,19 @@
  *
  * What's sent and answered goes to that page only, and never to a log, a search or a model. Today's is
  * remembered (sent.ts), in memory. A request is only on disk when it's kept (kept.ts), and then without
- * its answer or anything that signs someone in. Dovre's own pages say what's kept by its name and its
+ * its answer or anything that signs someone in. So is a chain of them (chains.ts, chain-calls.ts), and
+ * what a run of one was answered is in memory too (runs.ts). Dovre's own pages say what's kept by its name and its
  * place in the description, and never what was filled in.
  */
+import { join } from "node:path";
 import { definePack, source } from "dovre/canary/sdk.ts";
 import { pageOf } from "../page/kit.ts";
+import { createChains, type SendAs } from "./chain-calls.ts";
+import type { Was } from "./chains.ts";
 import { fieldsFrom, follow, type Takes } from "./follow.ts";
 import { type Api, findApis, type Given, opOf, search, withGiven } from "./found.ts";
-import { createKept, type Kept, type KeptFile, type KeptRequest, MAX_NAME, scrub } from "./kept.ts";
+import { createKept, type Kept, type KeptFile, type KeptRequest, MAX_NAME, scrub, valuesOf } from "./kept.ts";
+import { jsonLeaves } from "./leaves.ts";
 import { fromCurl, fullUrl, headerLines, MAX_BODY_IN, MAX_HEADERS, MAX_URL, METHODS, sentBody, sentHeaders } from "./model.ts";
 import { specDoc, specOps } from "./openapi.ts";
 import { createSent } from "./sent.ts";
@@ -38,8 +43,12 @@ export type HttpOptions = {
   testOrigins?: readonly string[];
   /** Where an API gives its own OpenAPI, by its checkout's folder. On this machine, or an address `test` or `testOrigins` has. */
   descriptions?: Readonly<Record<string, string>>;
-  /** A folder of Dovre's own for the requests that are kept. Without one there's no keeping. */
+  /** A folder of Dovre's own for the requests and chains that are kept. Without one there's no keeping. */
   keep?: string;
+  /** Who a chain's step can be sent as, by the API's checkout: `{ "cover-api": [{ name: "A customer", headers: { "X-Customer": "{{customerId}}" } }] }`. */
+  as?: Readonly<Record<string, readonly SendAs[]>>;
+  /** How long between two tries of a step that waits, for tests. */
+  everyMs?: number;
   send?: Send;
 };
 
@@ -170,6 +179,8 @@ export function createHttpPack2(o: HttpOptions) {
       const headers = sentHeaders(got.req).filter(([k]) => !/^accept-encoding$/i.test(k)).map(([k, v]) => `${k}: ${v}`).join("\n");
       return address({ method: got.req.method, url: fullUrl(got.req), headers, body: sentBody(got.req) }, curl ? "From the curl" : "This address", got.notes);
     }
+    const whole = isObj(input) && isObj(input.address) ? input.address : undefined;
+    if (whole) return address({ method: str(whole.method, 10) ?? "", url: str(whole.url, MAX_URL) ?? "", headers: str(whole.headers, MAX_HEADERS) ?? "", body: str(whole.body, MAX_BODY_IN) }, "This address");
     const id = isObj(input) ? str(input.id, 1000) : undefined;
     const it = id === undefined ? undefined : opOf(await known(), id);
     const doc = it?.api.text && specDoc(it.api.text, it.op.method, it.op.path);
@@ -313,31 +324,13 @@ export function createHttpPack2(o: HttpOptions) {
     };
   }
 
-  /** What a kept address has in the gaps of the path it came from, whatever it starts with. Undefined when it's another path now. */
-  function valuesOf(url: string, path: string): Pick<Filled, "path" | "query"> | undefined {
-    const at = url.indexOf("?");
-    const names: string[] = [];
-    const like = path.split(/(\{[^{}/]{1,100}\})/).map((part) => {
-      const gap = /^\{([^{}/]{1,100})\}$/.exec(part)?.[1];
-      if (gap === undefined) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      names.push(gap);
-      return "([^/]*)";
-    }).join("");
-    const m = new RegExp(`${like}$`).exec(at < 0 ? url : url.slice(0, at));
-    if (!m) return undefined;
-    return {
-      path: Object.fromEntries(names.map((n, i) => [n, m[i + 1] === `{${n}}` ? "" : decoded(m[i + 1]!)])),
-      query: Object.fromEntries(at < 0 ? [] : new URLSearchParams(url.slice(at + 1))),
-    };
-  }
-
   /** A kept request, filled in as it was. One whose description has gone opens as the address it was. */
   async function openKept(input: unknown): Promise<Back | { no: string }> {
     const id = str(input, 200);
     const k = id === undefined ? undefined : await kept?.read(id);
     if (!k) return { no: "It isn't kept any more." };
     if ("problem" in k) return { no: k.problem };
-    const r = k.request;
+    const r = k.is;
     const mine = { id: k.id, hash: k.hash, name: r.name };
     const it = r.from === undefined ? undefined : opOf(await known(), r.from);
     const values = it && it.op.method === r.method ? valuesOf(r.url, it.op.path) : undefined;
@@ -365,7 +358,7 @@ export function createHttpPack2(o: HttpOptions) {
   /** What Dovre's own pages say about one: its place in the description, or its host. Never a value. */
   const keptAs = (k: KeptFile, whole = false): KeptRow => {
     if ("problem" in k) return { id: k.id, name: k.id, problem: k.problem };
-    const { name, method, url, from } = k.request;
+    const { name, method, url, from } = k.is;
     const it = from === undefined ? undefined : from.slice(method.length + 1);
     const last = it?.lastIndexOf(" ") ?? -1;
     const host = URL.canParse(url) ? new URL(url).host : "";
@@ -373,15 +366,34 @@ export function createHttpPack2(o: HttpOptions) {
     return { id: k.id, name: name || k.id, method, line: whole ? url.replace(/^https?:\/\/[^/]*/i, "") || "/" : path || host, api: it && last > 0 ? it.slice(last + 1) : host };
   };
 
+  async function sendIt(r: Request, signal: AbortSignal, now: () => number): Promise<Outcome> {
+    const got = await send(r, { signal, now });
+    if ("failed" in got) return { ...got, mayHave: !got.down && !SAFE.has(r.method) };
+    const json = /[/+]json\b/i.test(got.type) || /^\s*[[{]/.test(got.text);
+    return { answer: { ...got, text: json && !got.cut ? pretty(got.text) : got.text, json } };
+  }
+  /** What a chain is made of: those that went well, the first one first. */
+  async function wasSent(ns: readonly unknown[], now: number): Promise<Was[]> {
+    const apis = await known();
+    return sent.list(now).filter((x) => ns.includes(x.n) && "answer" in x.outcome && x.outcome.answer.status < 400).reverse().map(({ method, url, input: { id, ...f }, outcome }): Was => {
+      const it = id === undefined ? undefined : opOf(apis, id);
+      const { text = "", json = false, cut = false } = "answer" in outcome ? outcome.answer : {};
+      return {
+        // One that isn't in a description any more is the address it was.
+        ...(it ? { id: id! } : {}), title: it?.op.summary || `${method} ${it?.op.path ?? new URL(url).pathname}`, method, url, ...f, ...(it ? {} : { path: {}, query: {} }),
+        ...(f.body !== undefined && jsonLeaves(f.body) === undefined && f.body.includes("=") ? { kind: "form" as const } : {}), ...(json && !cut ? { answer: text } : {}),
+      };
+    });
+  }
+  const chains = createChains({ dir: o.keep && join(o.keep, "chains"), as: o.as, everyMs: o.everyMs, known, open, requestOf, sendIt, was: wasSent });
+
   /** Sends it, when it's one `mine` takes: what changes something has a call of its own, as that's logged. */
   async function go(input: unknown, mine: (method: string) => boolean, signal: AbortSignal, now: () => number): Promise<Outcome> {
     const r = await requestOf(input);
     if ("no" in r) return r;
     if (!mine(r.method)) return { no: `${r.method} isn't sent this way.` };
     const at = now();
-    const got = await send(r, { signal, now });
-    const json = !("failed" in got) && (/[/+]json\b/i.test(got.type) || /^\s*[[{]/.test(got.text));
-    const outcome: Outcome = "failed" in got ? { ...got, mayHave: !got.down && !SAFE.has(r.method) } : { answer: { ...got, text: json && !got.cut ? pretty(got.text) : got.text, json } };
+    const outcome = await sendIt(r, signal, now);
     const asked = input as Record<string, unknown>;
     const it = typeof asked.id === "string" ? opOf(await known(), asked.id) : undefined;
     const id = typeof asked.id === "string" ? asked.id : undefined;
@@ -409,11 +421,13 @@ export function createHttpPack2(o: HttpOptions) {
           await read();
           await ask(ctx.now);
           sent.prune(ctx.now());
+          chains.prune(ctx.now());
           return put().map(({ text: _text, ...api }) => api);
         },
       }),
       // By name and by what it's a request for. What's filled in stays in its file.
       kept: source({ label: "Kept requests", everyMs: EVERY_MS, load: async () => (await kept?.list() ?? []).map((k) => keptAs(k)) }),
+      chains: source({ label: "Chains", everyMs: EVERY_MS, load: () => chains.list() }),
     },
 
     actions: {
@@ -431,12 +445,19 @@ export function createHttpPack2(o: HttpOptions) {
         clicks: "twice",
         run: async (_ctx, { target }) => (await kept?.remove(target.id ?? "") ? { ok: true, message: "Taken out.", next: "packs http" } : { ok: false, message: "It isn't kept any more." }),
       },
+      "forget-chain": {
+        about: "Take out a chain",
+        clicks: "twice",
+        run: async (_ctx, { target }) => (await chains.remove(target.id ?? "") ? { ok: true, message: "Taken out.", next: "packs http" } : { ok: false, message: "It isn't kept any more." }),
+      },
     },
 
     app: {
-      ...pageOf(import.meta.url),
+      ...pageOf(import.meta.url, { also: ["chain.js"], shared: { jsonLeaves } }),
       covers: "page",
       calls: {
+        ...chains.calls,
+        keeps: { about: "Say whether there's a folder to keep things in", run: () => kept !== undefined },
         apis: {
           about: "List the APIs",
           run: async (): Promise<Listed[]> => (await known()).filter((a) => a.ops.length || a.problem)
@@ -518,6 +539,7 @@ export function createHttpPack2(o: HttpOptions) {
       const all = sources.http.data;
       const problem = sources.http.error;
       const keeps = sources.kept.data ?? [];
+      const linked = sources.chains.data ?? [];
       if (!all) return { summary: problem ? "Not read" : "Reading…", page: { blocks: [ui.facts("APIs", [{ label: "Now", value: problem ?? "Reading…" }])] } };
       const described = all.filter((a) => a.ops.length);
       const broken = all.filter((a) => a.problem);
@@ -538,6 +560,15 @@ export function createHttpPack2(o: HttpOptions) {
               { label: "File", value: `${k.id}.http`, mono: true },
             ],
             actions: [ui.act("forget", { label: "Take out", question: "Take it out for good?", tone: "bad", target: { id: k.id } })],
+          })), ...linked.map((c) =>
+          ui.record({
+            id: `chain-${c.id}`, title: c.name, group: "Chains", note: c.problem ?? plural(c.steps.length, "step", "steps"),
+            facts: [c.problem && { label: "Problem", value: { text: c.problem, tone: "bad" } }, { label: "File", value: `chains/${c.id}.http`, mono: true }],
+            blocks: [c.steps.length > 0 && ui.table({
+              title: "Steps", items: c.steps.map((s, i) => ({ ...s, n: String(i + 1) })), id: (s) => s.n,
+              columns: [{ label: "Step", value: (s) => s.title }, { label: "Request", value: (s) => s.line, minor: true }],
+            })],
+            actions: [ui.act("forget-chain", { label: "Take out", question: "Take it out for good?", tone: "bad", target: { id: c.id } })],
           })), ...[...described, ...broken, ...bare].map((a) =>
           ui.record({
             id: a.name, title: a.name, group: a.problem ? "Can't be read" : a.ops.length ? "APIs" : "Without a description",
@@ -562,6 +593,7 @@ export function createHttpPack2(o: HttpOptions) {
               broken.length > 0 && { label: "Can't be read", value: { text: broken.map((a) => a.name).join(", "), tone: "warn" } },
               old.length > 0 && { label: "Descriptions not up to date", value: { text: old.map((a) => a.name).join(", "), tone: "warn" } },
               problem && { label: "Not up to date", value: { text: problem, tone: "warn" } },
+              sources.chains.error && { label: "Chains", value: { text: sources.chains.error, tone: "warn" } },
               sources.kept.error && { label: "Kept requests", value: { text: sources.kept.error, tone: "warn" } },
             ]),
           ]),
